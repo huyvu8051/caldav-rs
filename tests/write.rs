@@ -418,3 +418,46 @@ async fn one_user_cannot_write_into_anothers_calendar() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+/// The server runs its schema file in full on every process start, so this is
+/// not a hypothetical: without it, the second start of any deployed instance
+/// fails on `relation "principal" already exists`. That is exactly what
+/// happened on the first rollout, and it was invisible beforehand only
+/// because the caller was discarding the error.
+#[tokio::test]
+async fn migrate_runs_twice_on_the_same_database() {
+    use caldav_rs::store::pg::Store;
+
+    let url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:bench@127.0.0.1:55432/caldav".into());
+    let schema = format!("m{}", uuid::Uuid::new_v4().simple());
+
+    let admin = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .expect("Postgres must be running -- see the README");
+    sqlx::raw_sql(&format!("CREATE SCHEMA {schema}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+
+    let sep = if url.contains('?') { '&' } else { '?' };
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&format!("{url}{sep}options=-c%20search_path%3D{schema}"))
+        .await
+        .unwrap();
+    let store = Store::new(pool);
+
+    store.migrate().await.expect("first migration");
+    store
+        .migrate()
+        .await
+        .expect("second migration on the same schema");
+
+    sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .unwrap();
+}

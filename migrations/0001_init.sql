@@ -1,3 +1,8 @@
+-- Every statement here is IF NOT EXISTS, and that is load-bearing rather
+-- than tidy: this file runs in full on every process start, so a plain
+-- CREATE TABLE fails the second time the server starts. It did. The error
+-- was invisible for as long as the caller discarded it, which is the whole
+-- argument against discarding it.
 -- Schema notes
 --
 -- `calendar_change` is the part that is easy to get wrong and expensive to
@@ -9,7 +14,7 @@
 -- Shape follows sabre/dav's `calendarchanges` (BSD-3-Clause, read as a design
 -- reference, not copied).
 
-CREATE TABLE principal (
+CREATE TABLE IF NOT EXISTS principal (
     id            bigserial PRIMARY KEY,
     username      text NOT NULL UNIQUE,
     display_name  text NOT NULL DEFAULT '',
@@ -18,7 +23,7 @@ CREATE TABLE principal (
     created_at    timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE calendar (
+CREATE TABLE IF NOT EXISTS calendar (
     id            bigserial PRIMARY KEY,
     principal_id  bigint NOT NULL REFERENCES principal(id) ON DELETE CASCADE,
     -- The last path segment: /calendars/<user>/<uri>/
@@ -36,7 +41,7 @@ CREATE TABLE calendar (
     UNIQUE (principal_id, uri)
 );
 
-CREATE TABLE calendar_object (
+CREATE TABLE IF NOT EXISTS calendar_object (
     id            bigserial PRIMARY KEY,
     calendar_id   bigint NOT NULL REFERENCES calendar(id) ON DELETE CASCADE,
     -- The href's last segment, conventionally "<uid>.ics". Distinct from the
@@ -58,12 +63,12 @@ CREATE TABLE calendar_object (
     UNIQUE (calendar_id, uri)
 );
 
-CREATE INDEX calendar_object_range_idx
+CREATE INDEX IF NOT EXISTS calendar_object_range_idx
     ON calendar_object (calendar_id, first_start, last_end);
 
 -- Append-only. A deletion leaves a row here after calendar_object is gone,
 -- which is the only way sync-collection can report it.
-CREATE TABLE calendar_change (
+CREATE TABLE IF NOT EXISTS calendar_change (
     calendar_id   bigint NOT NULL REFERENCES calendar(id) ON DELETE CASCADE,
     sync_seq      bigint NOT NULL,
     uri           text NOT NULL,
@@ -71,4 +76,4 @@ CREATE TABLE calendar_change (
     PRIMARY KEY (calendar_id, sync_seq, uri)
 );
 
-CREATE INDEX calendar_change_seq_idx ON calendar_change (calendar_id, sync_seq);
+CREATE INDEX IF NOT EXISTS calendar_change_seq_idx ON calendar_change (calendar_id, sync_seq);
