@@ -299,8 +299,32 @@ fn check_comp(f: &CompFilter) -> Result<(), &'static str> {
         if p.name.trim().is_empty() {
             return Err("valid-filter");
         }
+        if let Some(m) = &p.text_match {
+            check_collation(&m.collation)?;
+        }
+        for pf in &p.params {
+            if let Some(m) = &pf.text_match {
+                check_collation(&m.collation)?;
+            }
+        }
     }
     Ok(())
+}
+
+/// RFC 4791 7.5.1: a collation the server does not implement is refused with
+/// `CALDAV:supported-collation`, not quietly approximated.
+///
+/// Approximating is the tempting option and the wrong one. A client picks a
+/// collation to control what matches; answering under a different one hands
+/// back rows it meant to exclude, and the response gives no sign that the
+/// question was changed. The property advertising the set is only half the
+/// contract -- this is the other half.
+fn check_collation(collation: &str) -> Result<(), &'static str> {
+    const SUPPORTED: [&str; 3] = ["i;ascii-casemap", "i;octet", "i;unicode-casemap"];
+    if collation.is_empty() || SUPPORTED.iter().any(|c| collation.eq_ignore_ascii_case(c)) {
+        return Ok(());
+    }
+    Err("supported-collation")
 }
 
 /// The time-ranges an object must intersect to have any chance of matching.

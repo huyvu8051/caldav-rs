@@ -60,6 +60,74 @@ fn ctag(seq: i64) -> String {
     format!("\"{seq}\"")
 }
 
+/// The privileges the authenticated user actually has here.
+///
+/// Some clients read this to decide whether to offer editing at all, and
+/// present a collection read-only when they cannot tell. That makes an absent
+/// value fail in the worst way available: differently on different clients.
+///
+/// Every privilege listed is one this server will really honour, and the list
+/// differs per resource because the handlers do. A calendar cannot be
+/// deleted -- DELETE is implemented for objects only -- so the calendar home
+/// does not claim `unbind`. PROPPATCH works on a calendar and nothing else,
+/// so only a calendar claims `write-properties`. `read-acl` is absent
+/// throughout, because claiming it would promise a DAV:acl this server does
+/// not answer.
+///
+/// None of this is an access-control system. Authorisation here is one rule
+/// -- a principal sees its own resources and gets 404 for everyone else's --
+/// so by the time this property is being rendered, the asker is the owner.
+fn privilege_set(kind: PrivilegeScope) -> PropValue {
+    let mut out = String::new();
+    let mut add = |p: &str| {
+        out.push_str("<D:privilege>");
+        out.push_str(p);
+        out.push_str("</D:privilege>");
+    };
+    add("<D:read/>");
+    add("<D:read-current-user-privilege-set/>");
+    match kind {
+        PrivilegeScope::ReadOnly => {}
+        PrivilegeScope::Home => {
+            // MKCALENDAR creates a calendar here; nothing removes one.
+            add("<D:bind/>");
+        }
+        PrivilegeScope::Calendar => {
+            add("<D:write/>");
+            add("<D:write-content/>");
+            add("<D:write-properties/>");
+            add("<D:bind/>");
+            add("<D:unbind/>");
+            add("<C:read-free-busy/>");
+        }
+        PrivilegeScope::Object => {
+            add("<D:write/>");
+            add("<D:write-content/>");
+        }
+    }
+    PropValue::Raw(out)
+}
+
+#[derive(Clone, Copy)]
+enum PrivilegeScope {
+    ReadOnly,
+    Home,
+    Calendar,
+    Object,
+}
+
+/// RFC 4791 7.5.1. Advertising this is not decoration: a client that checks
+/// before using `i;unicode-casemap` has no way to learn that both of the
+/// interesting collations are implemented, and falls back to the default.
+fn collation_set() -> PropValue {
+    PropValue::Raw(
+        "<C:supported-collation>i;ascii-casemap</C:supported-collation>\
+         <C:supported-collation>i;octet</C:supported-collation>\
+         <C:supported-collation>i;unicode-casemap</C:supported-collation>"
+            .into(),
+    )
+}
+
 pub fn fill_root(res: &mut Response, requested: &[PropName], user: &str) {
     for name in requested {
         let value = match (name.ns.as_str(), name.local.as_str()) {
@@ -67,6 +135,7 @@ pub fn fill_root(res: &mut Response, requested: &[PropName], user: &str) {
             (NS_DAV, "current-user-principal") | (NS_DAV, "principal-URL") => {
                 Some(PropValue::Href(format!("/principals/{user}/")))
             }
+            (NS_DAV, "current-user-privilege-set") => Some(privilege_set(PrivilegeScope::ReadOnly)),
             _ => None,
         };
         place(res, name, value);
@@ -89,6 +158,7 @@ pub fn fill_principal(res: &mut Response, requested: &[PropName], p: &Principal)
                 Some(PropValue::Href(format!("mailto:{}", p.username)))
             }
             (NS_DAV, "supported-report-set") => Some(PropValue::Raw(String::new())),
+            (NS_DAV, "current-user-privilege-set") => Some(privilege_set(PrivilegeScope::ReadOnly)),
             _ => None,
         };
         place(res, name, value);
@@ -112,6 +182,7 @@ pub fn fill_home(res: &mut Response, requested: &[PropName], p: &Principal, sync
                 "<D:supported-report><D:report><D:sync-collection/></D:report></D:supported-report>"
                     .into(),
             )),
+            (NS_DAV, "current-user-privilege-set") => Some(privilege_set(PrivilegeScope::Home)),
             _ => None,
         };
         place(res, name, value);
@@ -172,6 +243,10 @@ pub fn fill_calendar(res: &mut Response, requested: &[PropName], user: &str, cal
                     .into(),
             )),
             (NS_CALDAV, "max-resource-size") => Some(PropValue::Text("10485760".into())),
+            (NS_CALDAV, "supported-collation-set") => Some(collation_set()),
+            (NS_DAV, "current-user-privilege-set") => {
+                Some(privilege_set(PrivilegeScope::Calendar))
+            }
             _ => None,
         };
         place(res, name, value);
@@ -192,6 +267,7 @@ pub fn fill_object_meta(res: &mut Response, requested: &[PropName], meta: &Objec
                     .format("%a, %d %b %Y %H:%M:%S GMT")
                     .to_string(),
             )),
+            (NS_DAV, "current-user-privilege-set") => Some(privilege_set(PrivilegeScope::Object)),
             _ => None,
         };
         place(res, name, value);

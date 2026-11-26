@@ -349,3 +349,73 @@ async fn readiness_is_a_different_question_from_liveness() {
     // Both answer without credentials -- every other route is 401, and a
     // kubelet counts 401 as a failed probe.
 }
+
+#[tokio::test]
+async fn a_calendar_says_what_may_be_done_to_it() {
+    // Clients read this to decide whether to offer editing. Absent, they
+    // guess -- and they guess differently from each other, which is the
+    // failure mode that only shows up on someone else's machine.
+    let app = app().await;
+    let body = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:"><d:prop><d:current-user-privilege-set/></d:prop></d:propfind>"#;
+    let (status, xml) = send(&app, "PROPFIND", "/calendars/alice/work/", "0", body).await;
+    assert_eq!(status, StatusCode::MULTI_STATUS);
+    for privilege in [
+        "read",
+        "write",
+        "write-content",
+        "write-properties",
+        "bind",
+        "unbind",
+    ] {
+        assert!(
+            xml.contains(&format!("<D:{privilege}/>")),
+            "{privilege}: {xml}"
+        );
+    }
+    assert!(xml.contains("read-free-busy"), "{xml}");
+    // Never claimed: this server answers no DAV:acl, so promising read-acl
+    // would be promising a report that does not exist.
+    assert!(!xml.contains("read-acl"), "{xml}");
+}
+
+#[tokio::test]
+async fn the_home_does_not_claim_it_can_delete_a_calendar() {
+    // MKCALENDAR creates one; nothing removes one -- DELETE is implemented
+    // for objects only. `unbind` here would be a promise the handlers do not
+    // keep, and a client that believed it would offer a delete that 405s.
+    let app = app().await;
+    let body = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:"><d:prop><d:current-user-privilege-set/></d:prop></d:propfind>"#;
+    let (status, xml) = send(&app, "PROPFIND", "/calendars/alice/", "0", body).await;
+    assert_eq!(status, StatusCode::MULTI_STATUS);
+    assert!(xml.contains("<D:bind/>"), "{xml}");
+    assert!(!xml.contains("<D:unbind/>"), "{xml}");
+}
+
+#[tokio::test]
+async fn the_collations_are_advertised_and_held_to() {
+    let app = app().await;
+    let body = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:prop><c:supported-collation-set/></d:prop></d:propfind>"#;
+    let (status, xml) = send(&app, "PROPFIND", "/calendars/alice/work/", "0", body).await;
+    assert_eq!(status, StatusCode::MULTI_STATUS);
+    for collation in ["i;ascii-casemap", "i;octet", "i;unicode-casemap"] {
+        assert!(xml.contains(collation), "{collation}: {xml}");
+    }
+
+    // And a collation outside that set is refused rather than approximated.
+    // Answering under a different collation returns rows the client meant to
+    // exclude, with nothing in the response to say the question changed.
+    let query = r#"<?xml version="1.0" encoding="utf-8"?>
+<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:prop><d:getetag/></d:prop>
+  <c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT">
+    <c:prop-filter name="SUMMARY">
+      <c:text-match collation="i;klingon">x</c:text-match>
+    </c:prop-filter></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>"#;
+    let (status, xml) = send(&app, "REPORT", "/calendars/alice/work/", "1", query).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{xml}");
+    assert!(xml.contains("supported-collation"), "{xml}");
+}

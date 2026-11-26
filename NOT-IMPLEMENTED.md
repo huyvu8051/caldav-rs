@@ -121,18 +121,8 @@ None of these breaks a request outright -- an unknown property comes back
 expects for anything optional. They are listed in the order a real client is
 likely to miss them.
 
-### `DAV:current-user-privilege-set`
-
-The one worth doing next. Some clients read it to decide whether a collection
-is writable and present it read-only when they cannot tell. Behaviour without
-it is client-dependent rather than uniformly broken, which is the awkward
-kind of gap: it works until it doesn't, on someone else's machine.
-
-### `CALDAV:supported-collation-set`
-
-RFC 4791 7.5.1. A client that checks before using `i;unicode-casemap` gets no
-answer. Both collations are implemented, so this is the server failing to
-advertise what it can already do.
+`DAV:current-user-privilege-set` and `CALDAV:supported-collation-set` used to
+head this list and are now implemented.
 
 ### `DAV:expand-property` REPORT
 
