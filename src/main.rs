@@ -4,12 +4,11 @@ use std::net::SocketAddr;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,sqlx=warn".into()),
-        )
-        .init();
+    // Held for the whole of `main` so the batch processors get their chance
+    // to flush on the way out. `None` when no OTLP endpoint is configured --
+    // in which case this installed exactly the stdout subscriber the server
+    // has always had, and there is nothing to flush.
+    let _otel = caldav_rs::telemetry::init();
 
     // No default. A hard-coded connection string is how a server quietly
     // writes into whatever happened to be listening on the developer's
