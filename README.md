@@ -173,22 +173,33 @@ tests: the server silently clamped `Depth: infinity` to 1, so a client asking
 for a whole tree got one level and no indication of it. It now refuses with
 403 and the condition, as RFC 4918 allows.
 
-A full run over ten suites gives **97 passed, 237 failed, 72 skipped** — and
-the failure count is mostly the runner, not the server. Roughly 150 of the
-237 are two harness gaps: it does not execute the suites' `<start>` setup
-blocks, so most REPORTs run against an empty calendar, and it defines ten
-CalDAVTester variables where the suites use about twenty, so unsubstituted
-URIs like `$taskspath1:/11.ics` get sent literally. Another ~50 are COPY,
-MOVE and RFC 6638 scheduling, which this server does not implement.
+Ten suites, reproducible with the command below, give **77 passed, 108
+failed, 72 skipped**:
 
-The residue worth acting on is about 35, and it concentrates in three places:
+```
+python3 tests/conformance/run.py --tests <ccs-caldavtester> \
+  --base http://127.0.0.1:8099 --user alice --password hunter2 --calendar work \
+  --suite propfind.xml --suite current-user-principal.xml --suite ctag.xml \
+  --suite get.xml --suite options.xml --suite put.xml --suite delete.xml \
+  --suite mkcalendar.xml --suite proppatch.xml --suite sync-report.xml
+```
+
+Most of the 108 are the harness, not the server. It does not execute the
+suites' `<start>` setup blocks, so many REPORTs run against a calendar that
+was never populated; it defines ten CalDAVTester variables where the suites
+use about twenty, so unsubstituted URIs like `$taskspath1:/11.ics` go out
+literally; and it runs only the first `<request>` of each test. Another
+group is COPY, MOVE and RFC 6638 scheduling, which this server does not
+implement.
+
+What is left is worth acting on, and it concentrates in three places:
 
 1. **No `valid-filter` validation.** `<comp-filter name="VBOGUS"/>`, a
    calendar-query with no `<filter>` at all, and a `<time-range/>` with
    neither bound all return 207 instead of 403.
 2. **PUT validation stops at "does it parse".** Multiple component types in
    one resource, mismatched UIDs, a duplicate UID at a second href, a UID
-   changed on an existing resource, an invalid RRULE — all accepted.
+   changed on an existing resource, an invalid RRULE -- all accepted.
 3. **Sync at the calendar-home level is absent.** `supported-report-set`,
    `sync-token` and `getctag` are 404 on `/calendars/<user>/`, and
    `sync-collection` there returns 403. They work per-calendar. Apple's
@@ -198,8 +209,25 @@ Also: a bogus `sync-token` is accepted and answered with a full resync rather
 than `DAV:valid-sync-token`, so a client whose token corrupts never finds
 out; a PROPFIND body whose child is neither `prop`/`allprop`/`propname`
 returns 207 rather than 400; and `GET` on a collection is 405 where Apple's
-server returns an aggregated iCalendar — not required by RFC 4791, but it is
+server returns an aggregated iCalendar -- not required by RFC 4791, but it is
 why the `get.xml` suite scores 2 of 18.
+
+### sabre/dav's filter table
+
+`cargo test --test sabre_filter` runs sabre/dav's `CalendarQueryValidatorTest`
+data -- 88 rows of (iCalendar, filter, expected) -- against this server's
+filter. sabre is the implementation most clients were actually tested
+against, so where the two disagree, it is worth assuming this one is wrong.
+
+83 rows are scored and 26 disagree. They are four gaps, not 26 bugs:
+nested comp-filters never match (a `VALARM` filter inside `VEVENT` is
+compared against the VEVENT's own name), `param-filter` is ignored entirely,
+VTODO time-range applies the VEVENT rule instead of RFC 4791 9.9's table, and
+VALARM trigger times are not computed. None of the four is visible in the
+Apple run above.
+
+The 26 are listed by name in the test rather than counted, so a new
+disagreement fails it and so does a fixed one, until it is struck off.
 
 ## Still missing
 
