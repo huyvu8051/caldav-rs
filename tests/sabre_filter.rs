@@ -15,7 +15,8 @@
 //!
 //! Five rows expect sabre's validator to *throw* -- it rejects a VCARD handed
 //! to a calendar filter. This server has no equivalent, so they carry
-//! `expect: null` and are counted as unscored rather than guessed at.
+//! `expect: null` and are counted as unscored rather than guessed at. The
+//! other 83 are held exactly.
 
 use caldav_rs::dav::filter;
 use caldav_rs::ical;
@@ -43,8 +44,8 @@ fn sabre_calendar_query_table() {
             failures.push(format!("{source}: filter did not parse"));
             continue;
         };
-        let parsed = ical::parse(ics);
-        let got = filter::matches(&f, ics, parsed.as_ref());
+        let parsed = ical::parse_calendar(ics);
+        let got = filter::matches(&f, parsed.as_ref());
         if got != expect {
             failures.push(format!("{source}: expected {expect}, got {got}"));
         }
@@ -52,77 +53,15 @@ fn sabre_calendar_query_table() {
 
     assert!(scored >= 80, "only {scored} scored cases");
 
-    // The rows this server is known to get wrong, listed individually rather
-    // than counted. A count lets one regression hide behind one fix; naming
-    // them means a new disagreement fails the test and a repaired one fails
-    // it too, until it is struck off here.
-    //
-    // They are four gaps, not twenty-six separate bugs:
-    //
-    //   nested comp-filter   `<comp-filter VALARM>` inside VEVENT never
-    //                        matches -- ical::parse models one component and
-    //                        match_comp compares the subfilter's name against
-    //                        that same component's kind.
-    //   param-filter         ignored entirely, so DTSTART;VALUE=DATE cannot
-    //                        be filtered on.
-    //   VTODO time-range     RFC 4791 9.9 is a six-row table over DTSTART,
-    //                        DUE, DURATION, COMPLETED and CREATED; this
-    //                        server applies the VEVENT rule to VTODO.
-    //   VALARM time-range    alarm trigger times are not computed at all.
-    const KNOWN_GAPS: &[&str] = &[
-        "blob2/filter5",
-        "blob2/filter10",
-        "blob3/filter12",
-        "blob3/filter14",
-        "blob3/filter15",
-        "blob3/filter17",
-        "blob2/filter19",
-        "blob12/filter24",
-        "blob13/filter24",
-        "blob13/filter26",
-        "blob14/filter24",
-        "blob15/filter24",
-        "blob15/filter25",
-        "blob15/filter26",
-        "blob16/filter24",
-        "blob16/filter25",
-        "blob16/filter26",
-        "blob3/filter30",
-        "blob21/filter31",
-        "blob22/filter31",
-        "blob23/filter31",
-        "blob24/filter31",
-        "blob25/filter31",
-        "blob26/filter31",
-        "blob27/filter33",
-        "blob29/filter31",
-    ];
-
-    let unexpected: Vec<&String> = failures
-        .iter()
-        .filter(|f| {
-            let case = f.split(':').next().unwrap_or("");
-            !KNOWN_GAPS.contains(&case)
-        })
-        .collect();
+    // No exceptions list. There was one -- 26 rows, four gaps: nested
+    // comp-filters never matched, param-filters were ignored, VTODO used the
+    // VEVENT time-range rule, and VALARM triggers were not computed. All four
+    // are fixed, so the table is held exactly, and any row that stops
+    // agreeing fails here.
     assert!(
-        unexpected.is_empty(),
-        "{} sabre cases disagree beyond the known gaps:\n  {}",
-        unexpected.len(),
-        unexpected
-            .iter()
-            .map(|s| s.as_str())
-            .collect::<Vec<_>>()
-            .join("\n  ")
-    );
-
-    let fixed: Vec<&&str> = KNOWN_GAPS
-        .iter()
-        .filter(|g| !failures.iter().any(|f| f.starts_with(&format!("{g}:"))))
-        .collect();
-    assert!(
-        fixed.is_empty(),
-        "{} known gaps now pass -- strike them off KNOWN_GAPS:\n  {fixed:?}",
-        fixed.len()
+        failures.is_empty(),
+        "{} of {scored} sabre rows disagree:\n  {}",
+        failures.len(),
+        failures.join("\n  ")
     );
 }

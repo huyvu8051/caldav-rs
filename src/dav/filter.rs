@@ -39,12 +39,27 @@ pub struct PropFilter {
     pub is_not_defined: bool,
     pub text_match: Option<TextMatch>,
     pub time_range: Option<TimeRange>,
+    pub params: Vec<ParamFilter>,
+}
+
+/// A condition on one of a property's parameters -- `DTSTART;VALUE=DATE`,
+/// `ATTENDEE;PARTSTAT=ACCEPTED`. Ignoring these does not make a query
+/// stricter, it makes it looser: every parameter condition silently passes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ParamFilter {
+    pub name: String,
+    pub is_not_defined: bool,
+    pub text_match: Option<TextMatch>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextMatch {
     pub value: String,
     pub negate: bool,
+    /// `i;ascii-casemap` (the default) and `i;unicode-casemap` fold case;
+    /// `i;octet` does not. A client that asks for i;octet and gets a
+    /// case-insensitive answer is given rows it explicitly excluded.
+    pub collation: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -76,6 +91,7 @@ pub fn parse(body: &str) -> Option<CompFilter> {
     // element closes and its children are known.
     let mut stack: Vec<CompFilter> = Vec::new();
     let mut prop_stack: Vec<PropFilter> = Vec::new();
+    let mut param_stack: Vec<ParamFilter> = Vec::new();
     let mut root: Option<CompFilter> = None;
     let mut in_filter = false;
     let mut text_buf = String::new();
@@ -99,6 +115,7 @@ pub fn parse(body: &str) -> Option<CompFilter> {
                     local_name(e.name().as_ref()),
                     &mut stack,
                     &mut prop_stack,
+                    &mut param_stack,
                     &mut root,
                     &mut in_filter,
                     &mut pending_match,
@@ -122,6 +139,10 @@ pub fn parse(body: &str) -> Option<CompFilter> {
                 name: attr(&e, "name"),
                 ..Default::default()
             }),
+            "param-filter" if in_filter => param_stack.push(ParamFilter {
+                name: attr(&e, "name"),
+                ..Default::default()
+            }),
             "time-range" if in_filter => {
                 let tr = TimeRange {
                     start: parse_stamp(&attr(&e, "start")),
@@ -134,7 +155,9 @@ pub fn parse(body: &str) -> Option<CompFilter> {
                 }
             }
             "is-not-defined" if in_filter => {
-                if let Some(p) = prop_stack.last_mut() {
+                if let Some(p) = param_stack.last_mut() {
+                    p.is_not_defined = true;
+                } else if let Some(p) = prop_stack.last_mut() {
                     p.is_not_defined = true;
                 } else if let Some(c) = stack.last_mut() {
                     c.is_not_defined = true;
@@ -142,9 +165,15 @@ pub fn parse(body: &str) -> Option<CompFilter> {
             }
             "text-match" if in_filter => {
                 text_buf.clear();
+                let collation = attr(&e, "collation");
                 pending_match = Some(TextMatch {
                     value: String::new(),
                     negate: attr(&e, "negate-condition") == "yes",
+                    collation: if collation.is_empty() {
+                        "i;ascii-casemap".into()
+                    } else {
+                        collation
+                    },
                 });
             }
             _ => {}
@@ -155,6 +184,7 @@ pub fn parse(body: &str) -> Option<CompFilter> {
                 local,
                 &mut stack,
                 &mut prop_stack,
+                &mut param_stack,
                 &mut root,
                 &mut in_filter,
                 &mut pending_match,
@@ -167,10 +197,14 @@ pub fn parse(body: &str) -> Option<CompFilter> {
 
 /// Completes whichever element just ended, whether it closed with an end tag
 /// or was self-closing.
+#[allow(clippy::too_many_arguments)] // one stack per nesting level, plus the
+                                     // two pieces of state a text-match needs; splitting it into a struct buys
+                                     // nothing when there is exactly one caller shape.
 fn close(
     local: String,
     stack: &mut Vec<CompFilter>,
     prop_stack: &mut Vec<PropFilter>,
+    param_stack: &mut Vec<ParamFilter>,
     root: &mut Option<CompFilter>,
     in_filter: &mut bool,
     pending_match: &mut Option<TextMatch>,
@@ -180,9 +214,18 @@ fn close(
         "text-match" => {
             if let Some(mut m) = pending_match.take() {
                 m.value = std::mem::take(text_buf);
-                if let Some(p) = prop_stack.last_mut() {
+                // Innermost wins: a text-match inside a param-filter is about
+                // the parameter, not the property holding it.
+                if let Some(p) = param_stack.last_mut() {
+                    p.text_match = Some(m);
+                } else if let Some(p) = prop_stack.last_mut() {
                     p.text_match = Some(m);
                 }
+            }
+        }
+        "param-filter" => {
+            if let (Some(p), Some(prop)) = (param_stack.pop(), prop_stack.last_mut()) {
+                prop.params.push(p);
             }
         }
         "prop-filter" => {
@@ -204,79 +247,97 @@ fn close(
 }
 
 /// Does this object pass the filter?
-pub fn matches(filter: &CompFilter, ics: &str, parsed: Option<&Component>) -> bool {
-    // The outermost filter is always VCALENDAR; the interesting part is its
-    // children.
-    if !filter.name.eq_ignore_ascii_case("VCALENDAR") {
-        return match_comp(filter, ics, parsed);
+///
+/// `calendar` is the whole object as a tree -- `ical::parse_calendar` -- not
+/// the master component. Comp-filters nest, and answering a nested one needs
+/// the nesting.
+pub fn matches(filter: &CompFilter, calendar: Option<&Component>) -> bool {
+    let Some(cal) = calendar else { return false };
+    if !filter.name.eq_ignore_ascii_case(&cal.kind) {
+        // The outermost filter is VCALENDAR by construction; anything else is
+        // a filter this object cannot satisfy.
+        return filter.is_not_defined;
     }
     if filter.is_not_defined {
-        return false; // the object is a VCALENDAR by definition
-    }
-    if filter.comps.is_empty() && filter.props.is_empty() && filter.time_range.is_none() {
-        return true;
-    }
-    filter.comps.iter().all(|c| match_comp(c, ics, parsed))
-        && filter.props.iter().all(|p| match_prop(p, ics))
-}
-
-fn match_comp(f: &CompFilter, ics: &str, parsed: Option<&Component>) -> bool {
-    let present = parsed
-        .map(|c| c.kind.eq_ignore_ascii_case(&f.name))
-        .unwrap_or(false);
-
-    // Inverts the whole test, including every child condition.
-    if f.is_not_defined {
-        return !present;
-    }
-    if !present {
         return false;
     }
-    let Some(c) = parsed else { return false };
+    comp_body(filter, cal, None)
+}
 
+/// The conditions *inside* a comp-filter, for a component already known to be
+/// the one under test.
+fn comp_body(f: &CompFilter, c: &Component, parent: Option<&Component>) -> bool {
     if let Some(tr) = &f.time_range {
         let (from, to) = tr.bounds();
-        if !ical::overlaps(c, from, to) {
+        if !ical::overlaps_in(c, parent, from, to) {
             return false;
         }
     }
-    f.props.iter().all(|p| match_prop(p, ics)) && f.comps.iter().all(|s| match_comp(s, ics, parsed))
+    f.props.iter().all(|p| prop_matches(p, c)) && f.comps.iter().all(|sub| child_matches(sub, c))
 }
 
-fn match_prop(f: &PropFilter, ics: &str) -> bool {
-    let value = property_value(ics, &f.name);
+/// A nested comp-filter: satisfied when *some* child of that name satisfies
+/// it. `is-not-defined` inverts the existence test, and when it is set the
+/// inner conditions are not consulted at all.
+fn child_matches(f: &CompFilter, parent: &Component) -> bool {
+    let mut candidates = parent.children_named(&f.name).peekable();
     if f.is_not_defined {
-        return value.is_none();
+        return candidates.peek().is_none();
     }
-    let Some(value) = value else { return false };
-    match &f.text_match {
-        None => true,
-        Some(m) => {
-            // i;ascii-casemap is the default collation and the only one
-            // clients use in practice; substring is the specified semantics.
-            let hit = value.to_lowercase().contains(&m.value.to_lowercase());
-            hit != m.negate
+    candidates.any(|c| comp_body(f, c, Some(parent)))
+}
+
+/// A prop-filter is satisfied when *any* instance of the property satisfies
+/// it. Checking only the first is wrong for the properties that repeat --
+/// ATTENDEE, CATEGORIES, EXDATE -- which is most of the ones worth filtering.
+fn prop_matches(f: &PropFilter, c: &Component) -> bool {
+    let mut instances = c.props_named(&f.name).peekable();
+    if f.is_not_defined {
+        return instances.peek().is_none();
+    }
+    instances.any(|p| {
+        if let Some(tr) = &f.time_range {
+            let (from, to) = tr.bounds();
+            // A time-range on a property is an instant test, not an overlap:
+            // the property names one moment.
+            match ical::prop_instant(p) {
+                Some(t) if from <= t && to >= t => {}
+                _ => return false,
+            }
         }
+        if let Some(m) = &f.text_match {
+            if !text_hit(m, &p.value) {
+                return false;
+            }
+        }
+        f.params.iter().all(|pf| param_matches(pf, p))
+    })
+}
+
+fn param_matches(f: &ParamFilter, p: &ical::Prop) -> bool {
+    let values: Vec<&str> = p
+        .params
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case(&f.name))
+        .map(|(_, v)| v.as_str())
+        .collect();
+    if f.is_not_defined {
+        return values.is_empty();
+    }
+    match &f.text_match {
+        None => !values.is_empty(),
+        Some(m) => values.iter().any(|v| text_hit(m, v)),
     }
 }
 
-/// First value of a top-level property inside the component.
-fn property_value(ics: &str, name: &str) -> Option<String> {
-    let upper = name.to_ascii_uppercase();
-    for line in ics.split("\r\n").flat_map(|l| l.split('\n')) {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        let head = line.split(':').next().unwrap_or("");
-        let base = head
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_uppercase();
-        if base == upper {
-            return line.split_once(':').map(|(_, v)| v.to_string());
-        }
-    }
-    None
+/// Substring, per RFC 4791, under the requested collation.
+fn text_hit(m: &TextMatch, value: &str) -> bool {
+    let hit = if m.collation.eq_ignore_ascii_case("i;octet") {
+        value.contains(&m.value)
+    } else {
+        value.to_lowercase().contains(&m.value.to_lowercase())
+    };
+    hit != m.negate
 }
 
 fn local_name(raw: &[u8]) -> String {
@@ -315,8 +376,8 @@ DTSTART:20260115T090000Z\r\nSUMMARY:Task\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
 
     fn check(xml: &str, ics: &str) -> bool {
         let f = parse(xml).expect("filter must parse");
-        let c = crate::ical::parse(ics);
-        matches(&f, ics, c.as_ref())
+        let c = crate::ical::parse_calendar(ics);
+        matches(&f, c.as_ref())
     }
 
     const NS: &str = r#"xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:""#;

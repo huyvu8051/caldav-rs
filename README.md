@@ -173,7 +173,7 @@ tests: the server silently clamped `Depth: infinity` to 1, so a client asking
 for a whole tree got one level and no indication of it. It now refuses with
 403 and the condition, as RFC 4918 allows.
 
-Ten suites, reproducible with the command below, give **77 passed, 108
+Ten suites, reproducible with the command below, give **81 passed, 104
 failed, 72 skipped**:
 
 ```
@@ -184,7 +184,7 @@ python3 tests/conformance/run.py --tests <ccs-caldavtester> \
   --suite mkcalendar.xml --suite proppatch.xml --suite sync-report.xml
 ```
 
-Most of the 108 are the harness, not the server. It does not execute the
+Most of the 104 are the harness, not the server. It does not execute the
 suites' `<start>` setup blocks, so many REPORTs run against a calendar that
 was never populated; it defines ten CalDAVTester variables where the suites
 use about twenty, so unsubstituted URIs like `$taskspath1:/11.ics` go out
@@ -219,15 +219,32 @@ data -- 88 rows of (iCalendar, filter, expected) -- against this server's
 filter. sabre is the implementation most clients were actually tested
 against, so where the two disagree, it is worth assuming this one is wrong.
 
-83 rows are scored and 26 disagree. They are four gaps, not 26 bugs:
-nested comp-filters never match (a `VALARM` filter inside `VEVENT` is
-compared against the VEVENT's own name), `param-filter` is ignored entirely,
-VTODO time-range applies the VEVENT rule instead of RFC 4791 9.9's table, and
-VALARM trigger times are not computed. None of the four is visible in the
-Apple run above.
+All 83 scored rows agree. They did not at first: 26 disagreed, and they were
+four gaps rather than 26 bugs --
 
-The 26 are listed by name in the test rather than counted, so a new
-disagreement fails it and so does a fixed one, until it is struck off.
+- **nested comp-filters never matched.** `ical::parse` modelled a single
+  component, so a `VALARM` filter inside `VEVENT` was compared against the
+  VEVENT's own name. The parser now builds the whole object as a tree, which
+  is also what a filter is now evaluated against.
+- **`param-filter` was ignored entirely**, so `DTSTART;VALUE=DATE` could not
+  be filtered on. An ignored parameter condition does not make a query
+  stricter, it makes it looser -- every such condition silently passed.
+- **VTODO used the VEVENT time-range rule.** RFC 4791 9.9 is a table over
+  DTSTART, DURATION, DUE, COMPLETED and CREATED, and the differences are not
+  cosmetic: a task with only a DUE is in range for a window that *ends* on
+  it, where an event with only a DTSTART is not.
+- **VALARM trigger times were not computed at all**, including the relative
+  triggers (`TRIGGER;RELATED=END:-PT2H`) that are the normal case, and
+  `REPEAT`/`DURATION` alarms that fire more than once.
+
+Fixing them moved the Apple run from 77 to 81 as well, which is the argument
+for borrowing someone else's table rather than writing one's own: none of the
+four was visible there.
+
+One design fault fell out of it. `ical::parse` refused an object with no
+UID, which conflated "cannot be stored" with "cannot be read" -- a filter
+that says nothing about UID should not be defeated by its absence. The parser
+now reads it and PUT is what refuses it.
 
 ## Still missing
 

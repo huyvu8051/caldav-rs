@@ -316,8 +316,8 @@ pub async fn report(
             let filter = super::filter::parse(&text);
             for o in &objects {
                 if let Some(f) = &filter {
-                    let parsed = crate::ical::parse(&o.ics);
-                    if !super::filter::matches(f, &o.ics, parsed.as_ref()) {
+                    let parsed = crate::ical::parse_calendar(&o.ics);
+                    if !super::filter::matches(f, parsed.as_ref()) {
                         continue;
                     }
                 }
@@ -531,8 +531,12 @@ pub async fn put(
         .map_err(|_| precondition(StatusCode::BAD_REQUEST, "valid-calendar-data"))?;
 
     // Rejected here rather than stored and puzzled over later: an object with
-    // no parsable component has no UID to key on and no bounds to index.
+    // no parsable component has no bounds to index, and one with no UID is
+    // not addressable. The parser itself is deliberately more permissive --
+    // it is also what filters run against, and refusing to read an object is
+    // not the same as refusing to store it.
     let parsed = crate::ical::parse(&ics)
+        .filter(|c| !c.uid.is_empty())
         .ok_or_else(|| precondition(StatusCode::BAD_REQUEST, "valid-calendar-object-resource"))?;
 
     let existing = state.store.object(c.id, &uri).await.map_err(internal)?;

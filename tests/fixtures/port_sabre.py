@@ -12,23 +12,7 @@ body = src[src.index('public function provider()'):]
 # --- heredoc blobs -------------------------------------------------------
 blobs = {}
 for m in re.finditer(r"\$(blob\d+)\s*=\s*<<<yow\n(.*?)\nyow;", body, re.S):
-    text = m.group(2)
-    # sabre's blobs carry no UID, because its validator does not need one.
-    # This server's parser rejects a UID-less object outright -- an object
-    # without one is not addressable and cannot be stored -- so without this
-    # every row would fail for a reason that has nothing to do with filtering.
-    # No filter in the table references UID, so adding one changes nothing
-    # about what is being tested. The VCARD blob is left alone: it is there to
-    # be rejected.
-    if 'BEGIN:VCALENDAR' in text and 'UID:' not in text:
-        out, n = [], 0
-        for line in text.split(chr(10)):
-            out.append(line)
-            if line.startswith('BEGIN:V') and line not in ('BEGIN:VCALENDAR',):
-                n += 1
-                out.append('UID:ported-%s-%d' % (m.group(1), n))
-        text = chr(10).join(out)
-    blobs[m.group(1)] = text
+    blobs[m.group(1)] = m.group(2)
 
 # --- a tiny PHP value parser --------------------------------------------
 class P:

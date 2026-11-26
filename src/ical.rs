@@ -12,9 +12,36 @@
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
 
+/// One content line, kept close to the wire.
+///
+/// `raw` is the line as it arrived: the recurrence engine is handed property
+/// lines verbatim rather than re-serialised ones, and a round trip through
+/// this struct would normalise away parameter order and quoting that the
+/// original may depend on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prop {
+    pub name: String,
+    pub params: Vec<(String, String)>,
+    pub value: String,
+    pub raw: String,
+}
+
+impl Prop {
+    pub fn param(&self, name: &str) -> Option<&str> {
+        self.params
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Component {
     pub kind: String,
+    /// Empty when the component carries no UID. Storing such an object is
+    /// refused at PUT -- it is not addressable -- but *filtering* one is a
+    /// different question, and coupling the two made every filter return
+    /// false for an object the filter had no opinion about.
     pub uid: String,
     pub start: Option<DateTime<Utc>>,
     pub end: Option<DateTime<Utc>>,
@@ -25,6 +52,54 @@ pub struct Component {
     /// The `DTSTART` + `RRULE`/`RDATE`/`EXDATE` lines, verbatim, ready to hand
     /// to the recurrence engine. `None` for a one-off.
     pub recurrence: Option<String>,
+    pub props: Vec<Prop>,
+    /// Nested components: a VEVENT's VALARMs, a VTIMEZONE's STANDARD and
+    /// DAYLIGHT. A filter can name any of them.
+    pub children: Vec<Component>,
+}
+
+impl Component {
+    fn empty(kind: String) -> Self {
+        Component {
+            kind,
+            uid: String::new(),
+            start: None,
+            end: None,
+            all_day: false,
+            recurrence: None,
+            props: Vec::new(),
+            children: Vec::new(),
+        }
+    }
+
+    pub fn prop(&self, name: &str) -> Option<&Prop> {
+        self.props_named(name).next()
+    }
+
+    pub fn props_named<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a Prop> + 'a {
+        let name = name.to_ascii_uppercase();
+        self.props
+            .iter()
+            .filter(move |p| p.name.eq_ignore_ascii_case(&name))
+    }
+
+    pub fn children_named<'a>(&'a self, kind: &str) -> impl Iterator<Item = &'a Component> + 'a {
+        let kind = kind.to_ascii_uppercase();
+        self.children
+            .iter()
+            .filter(move |c| c.kind.eq_ignore_ascii_case(&kind))
+    }
+
+    /// The instant a date-ish property names, if it parses.
+    fn instant(&self, name: &str) -> Option<DateTime<Utc>> {
+        let p = self.prop(name)?;
+        let is_date = p.param("VALUE").map(|v| v.eq_ignore_ascii_case("DATE")) == Some(true);
+        parse_datetime(&p.value, is_date)
+    }
+
+    fn duration(&self) -> Option<Duration> {
+        parse_duration(&self.prop("DURATION")?.value)
+    }
 }
 
 /// Unfolds continuation lines (RFC 5545 3.1: a line break followed by a space
@@ -81,88 +156,119 @@ fn find_value_colon(line: &str) -> Option<usize> {
     None
 }
 
-/// The first VEVENT or VTODO in the object. A calendar object may hold several
-/// components sharing one UID -- a recurring event plus its overrides -- and
-/// the first is the master.
-pub fn parse(ics: &str) -> Option<Component> {
-    let lines = unfold(ics);
-    let mut depth_kind: Option<String> = None;
-    let mut uid = None;
-    let mut start = None;
-    let mut end = None;
-    let mut duration: Option<Duration> = None;
-    let mut all_day = false;
-    let mut dtstart_line = None;
-    let mut rrule_lines: Vec<String> = Vec::new();
+/// The whole object as a tree, VCALENDAR at the root.
+///
+/// This is what a filter is evaluated against: CalDAV's comp-filters nest,
+/// and answering them needs the nesting that is actually in the object.
+pub fn parse_calendar(ics: &str) -> Option<Component> {
+    let mut top = build(&unfold(ics));
+    let i = top
+        .iter()
+        .position(|c| c.kind.eq_ignore_ascii_case("VCALENDAR"))?;
+    Some(top.swap_remove(i))
+}
 
-    for line in &lines {
+/// The first VEVENT, VTODO or VJOURNAL in the object.
+///
+/// A calendar object may hold several components sharing one UID -- a
+/// recurring event plus its overrides -- and the first is the master. This is
+/// what the *store* indexes on; `parse_calendar` is what filters run against.
+pub fn parse(ics: &str) -> Option<Component> {
+    let cal = parse_calendar(ics)?;
+    cal.children
+        .into_iter()
+        .find(|c| matches!(c.kind.as_str(), "VEVENT" | "VTODO" | "VJOURNAL"))
+}
+
+/// BEGIN/END into a forest. Unbalanced input is tolerated rather than
+/// rejected: a stray END pops what it can and an unclosed BEGIN is completed
+/// at EOF, because a parser used for *filtering* that returns nothing on
+/// slightly-off input silently drops the object from every query.
+fn build(lines: &[String]) -> Vec<Component> {
+    let mut stack: Vec<Component> = Vec::new();
+    let mut top: Vec<Component> = Vec::new();
+
+    for line in lines {
         let Some((name, params, value)) = split_line(line) else {
             continue;
         };
         match name.as_str() {
-            // Only the first component; the rest of a multi-component object
-            // are recurrence overrides sharing the master's UID.
-            "BEGIN"
-                if depth_kind.is_none()
-                    && matches!(value.as_str(), "VEVENT" | "VTODO" | "VJOURNAL") =>
-            {
-                depth_kind = Some(value.clone());
+            "BEGIN" => stack.push(Component::empty(value.to_ascii_uppercase())),
+            "END" => {
+                let Some(mut done) = stack.pop() else {
+                    continue;
+                };
+                finish(&mut done);
+                match stack.last_mut() {
+                    Some(parent) => parent.children.push(done),
+                    None => top.push(done),
+                }
             }
-            "END" if depth_kind.as_deref() == Some(value.as_str()) => break,
-            _ if depth_kind.is_none() => continue,
-            "UID" => uid = Some(value.clone()),
-            "DTSTART" => {
-                all_day = params.iter().any(|(k, v)| k == "VALUE" && v == "DATE");
-                start = parse_datetime(&value, all_day);
-                dtstart_line = Some(line.clone());
+            _ => {
+                if let Some(c) = stack.last_mut() {
+                    c.props.push(Prop {
+                        name,
+                        params,
+                        value,
+                        raw: line.clone(),
+                    });
+                }
             }
-            "DTEND" | "DUE" => {
-                let is_date = params.iter().any(|(k, v)| k == "VALUE" && v == "DATE");
-                end = parse_datetime(&value, is_date);
-            }
-            "DURATION" => duration = parse_duration(&value),
-            "RRULE" | "RDATE" | "EXDATE" => rrule_lines.push(line.clone()),
-            _ => {}
         }
     }
+    while let Some(mut done) = stack.pop() {
+        finish(&mut done);
+        match stack.last_mut() {
+            Some(parent) => parent.children.push(done),
+            None => top.push(done),
+        }
+    }
+    top
+}
 
-    let kind = depth_kind?;
-    // An object without a UID is not addressable and not syncable. Rejected
-    // here rather than stored and puzzled over later.
-    let uid = uid?;
+/// Derives the indexed fields from the properties just collected.
+fn finish(c: &mut Component) {
+    c.uid = c.prop("UID").map(|p| p.value.clone()).unwrap_or_default();
 
-    // DTEND and DURATION are alternatives, and a VEVENT with neither lasts
+    if let Some((value, all_day)) = c.prop("DTSTART").map(|p| {
+        let all_day = p.param("VALUE").map(|v| v.eq_ignore_ascii_case("DATE")) == Some(true);
+        (p.value.clone(), all_day)
+    }) {
+        c.all_day = all_day;
+        c.start = parse_datetime(&value, all_day);
+    }
+    // DUE is VTODO's end. Both are read here so the stored bounds mean the
+    // same thing for either kind.
+    c.end = c.instant("DTEND").or_else(|| c.instant("DUE"));
+
+    // DTEND and DURATION are alternatives, and a component with neither lasts
     // until the end of its start day (all-day) or is instantaneous.
-    if end.is_none() {
-        end = match (start, duration) {
+    if c.end.is_none() {
+        let duration = c.duration();
+        c.end = match (c.start, duration) {
             (Some(s), Some(d)) => Some(s + d),
-            (Some(s), None) if all_day => Some(s + Duration::days(1)),
+            (Some(s), None) if c.all_day => Some(s + Duration::days(1)),
             (Some(s), None) => Some(s),
             _ => None,
         };
     }
 
-    let recurrence = if rrule_lines.is_empty() {
-        None
-    } else {
-        dtstart_line.map(|d| {
-            let mut block = d;
-            for l in &rrule_lines {
+    let recurrence_lines: Vec<&str> = c
+        .props
+        .iter()
+        .filter(|p| matches!(p.name.as_str(), "RRULE" | "RDATE" | "EXDATE"))
+        .map(|p| p.raw.as_str())
+        .collect();
+    if !recurrence_lines.is_empty() {
+        if let Some(dtstart) = c.prop("DTSTART") {
+            let mut block = dtstart.raw.clone();
+            for l in &recurrence_lines {
                 block.push('\n');
                 block.push_str(l);
             }
-            block
-        })
-    };
-
-    Some(Component {
-        kind,
-        uid,
-        start,
-        end,
-        all_day,
-        recurrence,
-    })
+            c.recurrence = Some(block);
+        }
+    }
 }
 
 fn parse_datetime(value: &str, is_date: bool) -> Option<DateTime<Utc>> {
@@ -255,6 +361,131 @@ pub fn overlaps(c: &Component, from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
     }
 }
 
+/// Does this component overlap `[from, to)`, by the rule for its kind?
+///
+/// RFC 4791 9.9 is not one rule but several, and the differences are not
+/// cosmetic: a VTODO with only a DUE is in range for a window that *ends* on
+/// it, where a VEVENT with only a DTSTART is not. Applying the VEVENT rule to
+/// everything makes a task list quietly lose entries.
+///
+/// `parent` is needed for VALARM, whose trigger is usually relative to the
+/// component it is nested in.
+pub fn overlaps_in(
+    c: &Component,
+    parent: Option<&Component>,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> bool {
+    match c.kind.as_str() {
+        "VTODO" => todo_overlaps(c, from, to),
+        "VALARM" => alarm_overlaps(c, parent, from, to),
+        _ => overlaps(c, from, to),
+    }
+}
+
+/// RFC 4791 9.9's VTODO table, in the order the table gives it. The ordering
+/// matters -- DTSTART+DURATION is a different condition from DTSTART+DUE, and
+/// both differ from DUE alone.
+fn todo_overlaps(c: &Component, from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
+    let dtstart = c.instant("DTSTART");
+    let due = c.instant("DUE");
+    let duration = c.duration();
+    let completed = c.instant("COMPLETED");
+    let created = c.instant("CREATED");
+
+    if let Some(start) = dtstart {
+        if let Some(d) = duration {
+            return from <= start + d && to > start;
+        }
+        if let Some(due) = due {
+            return (from < due || from <= start) && (to > start || to >= due);
+        }
+        return from <= start && to > start;
+    }
+    if let Some(due) = due {
+        return from < due && to >= due;
+    }
+    match (completed, created) {
+        (Some(completed), Some(created)) => {
+            (from <= created || from <= completed) && (to >= created || to >= completed)
+        }
+        (Some(completed), None) => from <= completed && to >= completed,
+        (None, Some(created)) => to > created,
+        // A task with no dates at all is in every range. It has to be: there
+        // is nothing about it that could put it outside one.
+        (None, None) => true,
+    }
+}
+
+/// The instant an alarm actually fires, and whether any firing lands in the
+/// window. TRIGGER is usually a duration relative to the parent's start or
+/// end, so an alarm cannot be placed in time without the component it belongs
+/// to.
+fn alarm_overlaps(
+    alarm: &Component,
+    parent: Option<&Component>,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> bool {
+    let Some(trigger) = effective_trigger(alarm, parent) else {
+        return false;
+    };
+
+    // REPEAT/DURATION make one alarm fire several times; DatePeriod-style,
+    // REPEAT is the number of *additional* firings.
+    match (alarm.duration(), alarm.prop("REPEAT")) {
+        (Some(step), repeat) if !step.is_zero() => {
+            let times: i64 = repeat.and_then(|p| p.value.parse().ok()).unwrap_or(1);
+            (0..=times).any(|i| {
+                let occ = trigger + step * (i as i32);
+                from <= occ && to > occ
+            })
+        }
+        _ => from <= trigger && to > trigger,
+    }
+}
+
+fn effective_trigger(alarm: &Component, parent: Option<&Component>) -> Option<DateTime<Utc>> {
+    let trigger = alarm.prop("TRIGGER")?;
+    let value_type = trigger.param("VALUE").unwrap_or("DURATION");
+    if !value_type.eq_ignore_ascii_case("DURATION") {
+        return parse_datetime(&trigger.value, value_type.eq_ignore_ascii_case("DATE"));
+    }
+
+    let offset = parse_duration(&trigger.value)?;
+    let parent = parent?;
+    let related_to_end = trigger
+        .param("RELATED")
+        .map(|r| r.eq_ignore_ascii_case("END"))
+        .unwrap_or(false);
+
+    let base = if related_to_end {
+        // A VTODO's end is DUE, a VEVENT's is DTEND, and either may be
+        // expressed as DTSTART + DURATION instead. Falling back to DTSTART
+        // when there is no end at all is what sabre does, and an alarm with
+        // nowhere else to anchor is better placed there than dropped.
+        let end_prop = if parent.kind.eq_ignore_ascii_case("VTODO") {
+            "DUE"
+        } else {
+            "DTEND"
+        };
+        parent
+            .instant(end_prop)
+            .or_else(|| Some(parent.instant("DTSTART")? + parent.duration()?))
+            .or_else(|| parent.instant("DTSTART"))?
+    } else {
+        parent.instant("DTSTART")?
+    };
+    Some(base + offset)
+}
+
+/// The instant a date-valued property names, for a `time-range` applied to a
+/// property rather than a component.
+pub fn prop_instant(p: &Prop) -> Option<DateTime<Utc>> {
+    let is_date = p.param("VALUE").map(|v| v.eq_ignore_ascii_case("DATE")) == Some(true);
+    parse_datetime(&p.value, is_date)
+}
+
 /// Occurrence start times within a window. Bounded: an unterminated daily rule
 /// expanded without a ceiling runs until the crate's own limit, and a query
 /// for one month has no business materialising ten years.
@@ -343,11 +574,46 @@ DTSTART:20261125T090000Z\r\nDURATION:PT1H30M\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
     }
 
     #[test]
-    fn an_object_with_no_uid_is_rejected() {
-        // Not addressable and not syncable; better refused than stored.
+    fn an_object_with_no_uid_parses_but_is_not_storable() {
+        // Not addressable and not syncable, so PUT refuses it -- see the
+        // handler. The parser still reads it, because the same parser answers
+        // filters, and a filter that says nothing about UID should not be
+        // defeated by its absence.
         let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART:20260101T000000Z\r\n\
 END:VEVENT\r\nEND:VCALENDAR\r\n";
-        assert!(parse(ics).is_none());
+        let c = parse(ics).expect("readable");
+        assert_eq!(c.uid, "");
+        assert!(c.start.is_some());
+    }
+
+    #[test]
+    fn subcomponents_are_kept() {
+        // A VALARM filter is evaluated against this; before the tree existed
+        // the alarm was invisible and every such filter answered false.
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\n\
+DTSTART:20260101T120000Z\r\nBEGIN:VALARM\r\nTRIGGER:-PT1H\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let cal = parse_calendar(ics).expect("calendar");
+        assert_eq!(cal.kind, "VCALENDAR");
+        let event = &cal.children[0];
+        assert_eq!(event.kind, "VEVENT");
+        assert_eq!(event.children.len(), 1);
+        assert_eq!(event.children[0].kind, "VALARM");
+    }
+
+    #[test]
+    fn a_vtodo_with_only_a_due_is_in_a_range_ending_on_it() {
+        // The VEVENT rule would say no. RFC 4791 9.9 says yes, and a task
+        // list filtered by the wrong rule quietly loses entries.
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:t\r\n\
+DUE:20110101T130000Z\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        let todo = parse(ics).unwrap();
+        assert!(overlaps_in(
+            &todo,
+            None,
+            at("2011-01-01T12:45:00Z"),
+            at("2011-01-01T13:15:00Z")
+        ));
     }
 
     fn at(s: &str) -> DateTime<Utc> {
