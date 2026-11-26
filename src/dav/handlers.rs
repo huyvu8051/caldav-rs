@@ -1189,9 +1189,18 @@ fn check_preconditions(headers: &HeaderMap, current: Option<&str>) -> Result<(),
     if let Some(im) = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()) {
         let want = im.trim();
         match current {
-            None => return Err(StatusCode::PRECONDITION_FAILED.into_response()),
+            None => {
+                // A 412 is the one refusal a client cannot diagnose from the
+                // outside: the response carries no hint of what the server
+                // thought the tag was. Logging both sides turns an interop
+                // bug that takes an afternoon of packet capture into a line
+                // in the server log.
+                tracing::debug!(%want, "If-Match on a resource that does not exist");
+                return Err(StatusCode::PRECONDITION_FAILED.into_response());
+            }
             Some(have) if want != "*" && !want.split(',').any(|t| t.trim() == have) => {
-                return Err(StatusCode::PRECONDITION_FAILED.into_response())
+                tracing::debug!(%want, %have, "If-Match does not match the current ETag");
+                return Err(StatusCode::PRECONDITION_FAILED.into_response());
             }
             _ => {}
         }

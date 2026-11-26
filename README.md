@@ -294,6 +294,28 @@ UID, which conflated "cannot be stored" with "cannot be read" -- a filter
 that says nothing about UID should not be defeated by its absence. The parser
 now reads it and PUT is what refuses it.
 
+## Debugging a client
+
+`CALDAV_WIRE_LOG=1` with `RUST_LOG=caldav_rs=debug` logs every request and
+response in full -- method, path, status, all headers, both bodies. It is off
+by default and attached only when set, because it buffers both bodies to
+print them, and a disabled feature that still copies every request into
+memory is not disabled.
+
+`Authorization` is redacted to its scheme. Bodies are not: they are the thing
+being debugged. **Turning this on puts the contents of people's calendars
+into wherever the logs go**, so it is for a development server or a
+time-boxed investigation, not a setting to leave on.
+
+A 412 also logs both sides of the comparison at debug level without the wire
+log, because it is the one refusal a client cannot diagnose from the outside
+-- the response says only "precondition failed", never which tag the server
+was holding. That line immediately paid for itself: webcaldav sends
+`If-Match: 2fa81e4c…` where the server holds `"2fa81e4c…"`, an entity-tag
+with its quotes stripped. RFC 9110 defines an entity-tag as including them,
+so the client is at fault, but no amount of staring at a 412 would have said
+so.
+
 ## Working on this
 
 See CLAUDE.md. The short version: do not benchmark unless something is

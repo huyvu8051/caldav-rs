@@ -4,6 +4,7 @@ pub mod freebusy;
 pub mod ical;
 pub mod store;
 pub mod timezone;
+pub mod wire;
 
 use axum::body::Body;
 use axum::extract::State;
@@ -36,7 +37,7 @@ async fn readyz(axum::extract::State(state): axum::extract::State<AppState>) -> 
 }
 
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    let router = Router::new()
         // Unauthenticated, so a kubelet probe can use it. Every real route
         // answers 401 without credentials, and a kubelet treats 401 as a
         // failure -- a readiness probe on `/` would leave a perfectly healthy
@@ -69,7 +70,24 @@ pub fn router(state: AppState) -> Router {
         // never tries CalDAV against. Real servers send it on every response
         // anyway, so that is what this does.
         .layer(axum::middleware::from_fn(stamp_dav_headers))
-        .with_state(state)
+        .with_state(state);
+
+    // Outermost, so it sees the request exactly as it arrived and the
+    // response exactly as it leaves -- including the CORS and DAV headers
+    // added above, which are usually what an interop bug turns out to be
+    // about.
+    //
+    // Attached only when CALDAV_WIRE_LOG is set, rather than attached always
+    // and quiet: it buffers both bodies in order to log them, and a disabled
+    // feature that still copies every request into memory is not disabled.
+    if wire::enabled() {
+        tracing::warn!(
+            "CALDAV_WIRE_LOG is on: every request and response body is going \
+             to the log, including calendar contents"
+        );
+        return router.layer(axum::middleware::from_fn(wire::log_exchange));
+    }
+    router
 }
 
 async fn stamp_dav_headers(req: Request<Body>, next: axum::middleware::Next) -> Response {

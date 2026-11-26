@@ -183,6 +183,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "chrono-tz",
+ "http-body-util",
  "password-hash",
  "quick-xml",
  "rand_core 0.6.4",
