@@ -10,6 +10,7 @@ use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
+use dav::handlers::Transfer;
 use store::pg::Store;
 use tower_http::cors::{Any, CorsLayer};
 
@@ -62,6 +63,8 @@ async fn dispatch(state: State<AppState>, req: Request<Body>) -> Response {
         "GET" | "HEAD" => settle(dav::handlers::get(state, req).await),
         "PUT" => settle(dav::handlers::put(state, req).await),
         "DELETE" => settle(dav::handlers::delete(state, req).await),
+        "COPY" => settle(dav::handlers::copy_move(state, req, Transfer::Copy).await),
+        "MOVE" => settle(dav::handlers::copy_move(state, req, Transfer::Move).await),
         "PROPPATCH" => settle(dav::handlers::proppatch(state, req).await),
         "MKCALENDAR" | "MKCOL" => settle(dav::handlers::mkcalendar(state, req).await),
         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
@@ -90,6 +93,13 @@ fn settle(r: Result<Response, Response>) -> Response {
 ///     writes are refused at the preflight
 ///   * `ETag` in expose-headers, or the client cannot read the version it
 ///     needs for its next conditional write
+///
+/// COPY and MOVE add a fourth of exactly the same kind. `Destination` is
+/// mandatory on both methods, so a browser preflight that does not have it in
+/// allow-headers blocks every COPY and MOVE a browser client can make -- and
+/// blocks it before the request is sent, so the server logs nothing and the
+/// method looks unimplemented. Listing the methods without their headers
+/// would have been the more convincing version of the same bug.
 fn dav_cors() -> CorsLayer {
     use axum::http::{HeaderName, Method};
     CorsLayer::new()
@@ -100,6 +110,8 @@ fn dav_cors() -> CorsLayer {
             Method::PUT,
             Method::DELETE,
             Method::OPTIONS,
+            Method::from_bytes(b"COPY").unwrap(),
+            Method::from_bytes(b"MOVE").unwrap(),
             Method::from_bytes(b"PROPFIND").unwrap(),
             Method::from_bytes(b"PROPPATCH").unwrap(),
             Method::from_bytes(b"REPORT").unwrap(),
@@ -109,6 +121,8 @@ fn dav_cors() -> CorsLayer {
             HeaderName::from_static("authorization"),
             HeaderName::from_static("content-type"),
             HeaderName::from_static("depth"),
+            HeaderName::from_static("destination"),
+            HeaderName::from_static("overwrite"),
             HeaderName::from_static("if-match"),
             HeaderName::from_static("if-none-match"),
         ])
