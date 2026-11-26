@@ -24,6 +24,11 @@ pub struct Prop {
     pub params: Vec<(String, String)>,
     pub value: String,
     pub raw: String,
+    /// The instant this property names, resolved through its `TZID` once at
+    /// parse time. Resolving on demand would mean carrying the zone table
+    /// into every caller, and the zone table lives on the VCALENDAR while
+    /// most callers hold a component.
+    pub instant: Option<DateTime<Utc>>,
 }
 
 impl Prop {
@@ -53,6 +58,12 @@ pub struct Component {
     /// to the recurrence engine. `None` for a one-off.
     pub recurrence: Option<String>,
     pub props: Vec<Prop>,
+    /// The IANA zone of this component's `DTSTART`, when it has one. The
+    /// recurrence engine takes it directly and then keeps a weekly 09:00
+    /// meeting at 09:00 local across a DST boundary -- which is 08:00Z in
+    /// winter and 07:00Z in summer, and no arithmetic on one UTC instant
+    /// produces both.
+    pub tz: Option<chrono_tz::Tz>,
     /// Nested components: a VEVENT's VALARMs, a VTIMEZONE's STANDARD and
     /// DAYLIGHT. A filter can name any of them.
     pub children: Vec<Component>,
@@ -68,6 +79,7 @@ impl Component {
             all_day: false,
             recurrence: None,
             props: Vec::new(),
+            tz: None,
             children: Vec::new(),
         }
     }
@@ -90,11 +102,9 @@ impl Component {
             .filter(move |c| c.kind.eq_ignore_ascii_case(&kind))
     }
 
-    /// The instant a date-ish property names, if it parses.
+    /// The instant a date-ish property names, resolved at parse time.
     fn instant(&self, name: &str) -> Option<DateTime<Utc>> {
-        let p = self.prop(name)?;
-        let is_date = p.param("VALUE").map(|v| v.eq_ignore_ascii_case("DATE")) == Some(true);
-        parse_datetime(&p.value, is_date)
+        self.prop(name)?.instant
     }
 
     fn duration(&self) -> Option<Duration> {
@@ -165,7 +175,52 @@ pub fn parse_calendar(ics: &str) -> Option<Component> {
     let i = top
         .iter()
         .position(|c| c.kind.eq_ignore_ascii_case("VCALENDAR"))?;
-    Some(top.swap_remove(i))
+    let mut cal = top.swap_remove(i);
+
+    // Two passes, and it has to be two: a VTIMEZONE may appear anywhere among
+    // its siblings, including after the event that refers to it, so nothing
+    // can be resolved until the whole object has been read.
+    let zones = crate::timezone::Zones::from_calendar(&cal);
+    resolve(&mut cal, &zones);
+    Some(cal)
+}
+
+/// Fills in every derived value, now that the zones are known.
+fn resolve(c: &mut Component, zones: &crate::timezone::Zones) {
+    for p in &mut c.props {
+        p.instant = resolve_instant(p, zones);
+    }
+    c.tz = c
+        .prop("DTSTART")
+        .and_then(|p| p.param("TZID"))
+        .and_then(|t| zones.iana(t));
+    finish(c);
+    for child in &mut c.children {
+        resolve(child, zones);
+    }
+}
+
+/// The instant one property names.
+///
+/// `RDATE` and `EXDATE` hold a list; only the first is resolved here, because
+/// this value exists to *index* and the engine reads the full list from the
+/// line itself.
+fn resolve_instant(p: &Prop, zones: &crate::timezone::Zones) -> Option<DateTime<Utc>> {
+    let value = p.value.split(',').next()?;
+    let is_date = p.param("VALUE").map(|v| v.eq_ignore_ascii_case("DATE")) == Some(true);
+    if is_date || value.len() == 8 {
+        let d = NaiveDate::parse_from_str(value, "%Y%m%d").ok()?;
+        return Some(Utc.from_utc_datetime(&d.and_hms_opt(0, 0, 0)?));
+    }
+    if let Some(stripped) = value.strip_suffix('Z') {
+        let dt = NaiveDateTime::parse_from_str(stripped, "%Y%m%dT%H%M%S").ok()?;
+        return Some(Utc.from_utc_datetime(&dt));
+    }
+    // Floating, or qualified by a TZID. A floating time has no zone by
+    // definition and is read as UTC; a qualified one now actually gets
+    // converted.
+    let dt = NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S").ok()?;
+    Some(zones.to_utc(p.param("TZID"), dt))
 }
 
 /// The first VEVENT, VTODO or VJOURNAL in the object.
@@ -211,13 +266,13 @@ fn build(lines: &[String]) -> Vec<Component> {
                         params,
                         value,
                         raw: line.clone(),
+                        instant: None,
                     });
                 }
             }
         }
     }
-    while let Some(mut done) = stack.pop() {
-        finish(&mut done);
+    while let Some(done) = stack.pop() {
         match stack.last_mut() {
             Some(parent) => parent.children.push(done),
             None => top.push(done),
@@ -230,12 +285,14 @@ fn build(lines: &[String]) -> Vec<Component> {
 fn finish(c: &mut Component) {
     c.uid = c.prop("UID").map(|p| p.value.clone()).unwrap_or_default();
 
-    if let Some((value, all_day)) = c.prop("DTSTART").map(|p| {
-        let all_day = p.param("VALUE").map(|v| v.eq_ignore_ascii_case("DATE")) == Some(true);
-        (p.value.clone(), all_day)
+    if let Some((all_day, start)) = c.prop("DTSTART").map(|p| {
+        (
+            p.param("VALUE").map(|v| v.eq_ignore_ascii_case("DATE")) == Some(true),
+            p.instant,
+        )
     }) {
         c.all_day = all_day;
-        c.start = parse_datetime(&value, all_day);
+        c.start = start;
     }
     // DUE is VTODO's end. Both are read here so the stored bounds mean the
     // same thing for either kind.
@@ -269,6 +326,25 @@ fn finish(c: &mut Component) {
             c.recurrence = Some(block);
         }
     }
+}
+
+/// `parse_datetime`, but reading a floating value in `zone` when one is
+/// known. The plain form is still right for everything that genuinely has no
+/// zone to be read in.
+fn parse_datetime_in(
+    value: &str,
+    is_date: bool,
+    zone: Option<chrono_tz::Tz>,
+) -> Option<DateTime<Utc>> {
+    if is_date || value.len() == 8 || value.ends_with('Z') {
+        return parse_datetime(value, is_date);
+    }
+    let Some(tz) = zone else {
+        return parse_datetime(value, is_date);
+    };
+    let dt = NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S").ok()?;
+    let zones = crate::timezone::Zones::default();
+    Some(zones.to_utc(Some(tz.name()), dt))
 }
 
 fn parse_datetime(value: &str, is_date: bool) -> Option<DateTime<Utc>> {
@@ -541,7 +617,7 @@ fn effective_trigger(alarm: &Component, parent: Option<&Component>) -> Option<Da
     let trigger = alarm.prop("TRIGGER")?;
     let value_type = trigger.param("VALUE").unwrap_or("DURATION");
     if !value_type.eq_ignore_ascii_case("DURATION") {
-        return parse_datetime(&trigger.value, value_type.eq_ignore_ascii_case("DATE"));
+        return trigger.instant;
     }
 
     let offset = parse_duration(&trigger.value)?;
@@ -574,8 +650,7 @@ fn effective_trigger(alarm: &Component, parent: Option<&Component>) -> Option<Da
 /// The instant a date-valued property names, for a `time-range` applied to a
 /// property rather than a component.
 pub fn prop_instant(p: &Prop) -> Option<DateTime<Utc>> {
-    let is_date = p.param("VALUE").map(|v| v.eq_ignore_ascii_case("DATE")) == Some(true);
-    parse_datetime(&p.value, is_date)
+    p.instant
 }
 
 /// Occurrence start times within a window. Bounded: an unterminated daily rule
@@ -789,20 +864,27 @@ fn write_block(out: &mut String, b: &Block) {
 
 /// Just enough of a block parsed to place it in time. The lines are the same
 /// ones; this is the view of them the recurrence rules need.
-fn component_of(b: &Block) -> Component {
+fn component_of(b: &Block, zones: &crate::timezone::Zones) -> Component {
     let mut c = Component::empty(b.kind.clone());
     for item in &b.items {
         if let Item::Prop { raw, .. } = item {
             if let Some((name, params, value)) = split_line(raw) {
-                c.props.push(Prop {
+                let mut prop = Prop {
                     name,
                     params,
                     value,
                     raw: raw.clone(),
-                });
+                    instant: None,
+                };
+                prop.instant = resolve_instant(&prop, zones);
+                c.props.push(prop);
             }
         }
     }
+    c.tz = c
+        .prop("DTSTART")
+        .and_then(|p| p.param("TZID"))
+        .and_then(|t| zones.iana(t));
     finish(&mut c);
     c
 }
@@ -861,11 +943,18 @@ fn is_recurrence_prop(name: &str) -> bool {
 }
 
 /// `RDATE`/`EXDATE` with every value pinned to UTC, for `utc_rule`.
-fn utc_dates(p: &Prop) -> String {
+fn utc_dates(p: &Prop, tz: Option<chrono_tz::Tz>) -> String {
     let is_date = p.param("VALUE").map(|v| v.eq_ignore_ascii_case("DATE")) == Some(true);
+    // An EXDATE carries its own TZID, and falls back to the component's when
+    // it has none. Reading it in the wrong zone shifts it off the occurrence
+    // it was meant to cancel, and the exception then silently does nothing.
+    let zone = p
+        .param("TZID")
+        .and_then(|t| <chrono_tz::Tz as std::str::FromStr>::from_str(t).ok())
+        .or(tz);
     let mut out = Vec::new();
     for v in p.value.split(',') {
-        match parse_datetime(v, is_date || v.len() == 8) {
+        match parse_datetime_in(v, is_date || v.len() == 8, zone) {
             Some(t) => out.push(t.format("%Y%m%dT%H%M%SZ").to_string()),
             // A PERIOD-valued RDATE, or anything else not modelled here. The
             // line that arrived is a better answer than a mangled one.
@@ -891,7 +980,17 @@ fn utc_dates(p: &Prop) -> String {
 fn utc_rule(c: &Component) -> Option<String> {
     c.recurrence.as_ref()?;
     let start = c.start?;
-    let mut out = format!("DTSTART:{}", start.format("%Y%m%dT%H%M%SZ"));
+
+    // A zone, when there is one, is handed over rather than resolved away.
+    // Collapsing the series to a single UTC instant first is the subtle way
+    // to get this wrong: a weekly 09:00 meeting in Zurich is 08:00Z until the
+    // last Sunday in March and 07:00Z after it, and a rule anchored to one of
+    // those produces the other one's time for half the year. The engine knows
+    // the zone's rules; arithmetic on an instant does not.
+    let mut out = match (c.tz, c.prop("DTSTART")) {
+        (Some(tz), Some(dtstart)) => format!("DTSTART;TZID={}:{}", tz.name(), dtstart.value),
+        _ => format!("DTSTART:{}", start.format("%Y%m%dT%H%M%SZ")),
+    };
     for p in &c.props {
         match p.name.as_str() {
             "RRULE" => {
@@ -900,7 +999,7 @@ fn utc_rule(c: &Component) -> Option<String> {
             }
             "RDATE" | "EXDATE" => {
                 out.push('\n');
-                out.push_str(&utc_dates(p));
+                out.push_str(&utc_dates(p, c.tz));
             }
             _ => {}
         }
@@ -979,7 +1078,7 @@ fn without_recurrence(b: &Block) -> Block {
 /// it. The occurrences come from `occurrences_in`, the same expander
 /// `time-range` filtering uses: a second one would be a second set of answers
 /// to the same question.
-fn expand_set(cal: &Block, range: Range) -> Block {
+fn expand_set(cal: &Block, range: Range, zones: &crate::timezone::Zones) -> Block {
     let (from, to) = range.bounds();
     let mut out = cal.shell();
 
@@ -994,7 +1093,7 @@ fn expand_set(cal: &Block, range: Range) -> Block {
         .items
         .iter()
         .filter_map(|i| match i {
-            Item::Comp(b) => Some((b.clone(), component_of(b))),
+            Item::Comp(b) => Some((b.clone(), component_of(b, zones))),
             _ => None,
         })
         .collect();
@@ -1043,7 +1142,7 @@ fn expand_set(cal: &Block, range: Range) -> Block {
                 }
                 None => {
                     let inst = instance(&parts[i].0, comp, occ, span);
-                    if overlaps_in(&component_of(&inst), None, from, to) {
+                    if overlaps_in(&component_of(&inst, zones), None, from, to) {
                         out.items.push(Item::Comp(inst));
                     }
                 }
@@ -1067,14 +1166,14 @@ fn expand_set(cal: &Block, range: Range) -> Block {
 /// The master stays whole, rules and all; only the overrides are filtered. The
 /// difference from `expand` is the whole point: the client still gets the rule
 /// and expands it itself, and only the exceptions it cannot derive are sent.
-fn limit_overrides(cal: &Block, range: Range) -> Block {
+fn limit_overrides(cal: &Block, range: Range, zones: &crate::timezone::Zones) -> Block {
     let (from, to) = range.bounds();
     let mut out = cal.shell();
     for item in &cal.items {
         match item {
             Item::Prop { .. } => out.items.push(item.clone()),
             Item::Comp(b) => {
-                let c = component_of(b);
+                let c = component_of(b, zones);
                 // VTIMEZONE is infrastructure and the master is what the
                 // overrides are exceptions to -- dropping either leaves the
                 // client with instances it cannot place.
@@ -1199,9 +1298,17 @@ pub fn render(ics: &str, view: &CalendarView) -> String {
     // `(expand | limit-recurrence-set)?`. Expansion already decides which
     // overrides survive, so running both would filter a set that no longer
     // has overrides in it.
+    // The zone table is read from the object itself, before any of it is
+    // rewritten: expansion drops the VTIMEZONE components (9.6.5 forbids
+    // referring to them) and would otherwise be throwing away the very
+    // definitions it needs to do the conversion 9.6.5 also requires.
+    let zones = parse_calendar(ics)
+        .map(|c| crate::timezone::Zones::from_calendar(&c))
+        .unwrap_or_default();
+
     let mut cal = match (view.expand, view.limit_recurrence_set) {
-        (Some(r), _) => expand_set(&root, r),
-        (None, Some(r)) => limit_overrides(&root, r),
+        (Some(r), _) => expand_set(&root, r, &zones),
+        (None, Some(r)) => limit_overrides(&root, r, &zones),
         (None, None) => root,
     };
 
@@ -1860,5 +1967,70 @@ ORGANIZER:mailto:a@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
             out.find("END:VALARM").unwrap() < out.find("ORGANIZER").unwrap(),
             "{out}"
         );
+    }
+
+    #[test]
+    fn a_tzid_is_converted_rather_than_read_as_utc() {
+        // The bug this whole module exists for: 09:00 in Zurich is 08:00Z,
+        // and reading it as 09:00Z put every such event an hour late in the
+        // index -- enough to fall out of a time-range query at the boundary.
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:z\r\n\
+DTSTART;TZID=Europe/Zurich:20260105T090000\r\n\
+DTEND;TZID=Europe/Zurich:20260105T100000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let c = parse(ics).unwrap();
+        assert_eq!(c.start.unwrap().to_rfc3339(), "2026-01-05T08:00:00+00:00");
+        assert_eq!(c.end.unwrap().to_rfc3339(), "2026-01-05T09:00:00+00:00");
+    }
+
+    #[test]
+    fn a_weekly_meeting_keeps_its_local_time_across_a_dst_change() {
+        // The one that cannot be got right by converting once. 09:00 Zurich
+        // is 08:00Z in March and 07:00Z in April; a series anchored to either
+        // instant and stepped by seven days produces the wrong one for half
+        // the year, and the client shows the meeting an hour out.
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:w\r\n\
+DTSTART;TZID=Europe/Zurich:20260322T090000\r\n\
+DTEND;TZID=Europe/Zurich:20260322T100000\r\n\
+RRULE:FREQ=WEEKLY;COUNT=3\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let view = CalendarView {
+            expand: Some(Range {
+                start: Some(at("2026-03-01T00:00:00Z")),
+                end: Some(at("2026-04-30T00:00:00Z")),
+            }),
+            ..Default::default()
+        };
+        let out = render(ics, &view);
+        // 22 March is before the change (UTC+1), 29 March and 5 April after
+        // it (UTC+2). All three are 09:00 where the organiser lives.
+        assert!(out.contains("DTSTART:20260322T080000Z"), "{out}");
+        assert!(out.contains("DTSTART:20260329T070000Z"), "{out}");
+        assert!(out.contains("DTSTART:20260405T070000Z"), "{out}");
+    }
+
+    #[test]
+    fn an_exdate_in_the_same_zone_still_cancels_its_occurrence() {
+        // EXDATE has to land on the instant the rule generated. Read in the
+        // wrong zone it misses by the offset and the exception does nothing
+        // at all -- silently, since a rule that cancels nothing looks exactly
+        // like a rule with no exception.
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x\r\n\
+DTSTART;TZID=Europe/Zurich:20260105T090000\r\n\
+DTEND;TZID=Europe/Zurich:20260105T100000\r\n\
+RRULE:FREQ=DAILY;COUNT=3\r\n\
+EXDATE;TZID=Europe/Zurich:20260106T090000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let view = CalendarView {
+            expand: Some(Range {
+                start: Some(at("2026-01-01T00:00:00Z")),
+                end: Some(at("2026-01-10T00:00:00Z")),
+            }),
+            ..Default::default()
+        };
+        let out = render(ics, &view);
+        assert!(out.contains("DTSTART:20260105T080000Z"), "{out}");
+        assert!(
+            !out.contains("DTSTART:20260106T080000Z"),
+            "the 6th was excluded: {out}"
+        );
+        assert!(out.contains("DTSTART:20260107T080000Z"), "{out}");
     }
 }

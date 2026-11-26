@@ -308,14 +308,12 @@ now reads it and PUT is what refuses it.
   `first_start`/`last_end` could skip the obvious misses, but a recurring
   event's row cannot answer for its occurrences, so correctness came first
   and that optimisation waits for a measurement saying it is needed.
-- Timezones: `DTSTART;TZID=…` is read as if UTC. Wrong by at most the offset,
-  and only used to *index*, never as a value shown to anyone — with one new
-  exception. `<C:expand>` writes the instance times it computes into the
-  response, so for a `TZID`-qualified series the offset now reaches a client
-  rather than stopping at the index. A floating or `VALUE=DATE` `DTSTART` is
-  pinned to UTC before expanding, because the recurrence crate would
-  otherwise read it in the *server's* local time and shift the whole series
-  by a day. VTIMEZONE parsing is still the real fix.
+- Timezones for a TZID that is neither an IANA name nor defined by a
+  VTIMEZONE in the object itself. There is nothing to resolve it with, so it
+  is read as UTC -- wrong by an offset, which beats losing the event over a
+  zone name. A VTIMEZONE whose rules change *inside* an ambiguous hour is
+  also approximated: when the clocks go back, 02:30 happens twice and nothing
+  in the iCalendar says which, so the earlier is taken.
 - A VFREEBUSY cannot be stored: `ical::parse` indexes a row on its first
   VEVENT, VTODO or VJOURNAL and finds none, so PUT refuses the object.
   `<C:limit-freebusy-set>` is implemented and unit-tested against `render`

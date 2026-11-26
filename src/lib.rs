@@ -3,6 +3,7 @@ pub mod dav;
 pub mod freebusy;
 pub mod ical;
 pub mod store;
+pub mod timezone;
 
 use axum::body::Body;
 use axum::extract::State;
