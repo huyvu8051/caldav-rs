@@ -302,18 +302,27 @@ pub async fn report(
             }
         }
         Some("calendar-query") => {
-            let requested = match xml::parse_propfind(&text) {
-                Ok(PropfindBody::Prop(p)) => p,
-                _ => vec![PropName::dav("getetag")],
-            };
+            let mut requested = xml::parse_report_props(&text);
+            if requested.is_empty() {
+                requested.push(PropName::dav("getetag"));
+            }
             // Every object has to be opened to evaluate the filter, because
             // the conditions reach inside the iCalendar. The denormalised
             // bounds on the row could pre-filter the obvious misses, but a
             // recurring event's row cannot answer for its occurrences, so
             // correctness comes first and that optimisation waits for a
             // measurement that says it is needed.
+            // A calendar-query without a filter is not a query. Returning
+            // everything would be a plausible-looking answer to a request
+            // the client got wrong.
+            let filter = super::filter::parse(&text)
+                .ok_or_else(|| precondition(StatusCode::FORBIDDEN, "valid-filter"))?;
+            if let Err(condition) = super::filter::validate(&filter) {
+                return Err(precondition(StatusCode::FORBIDDEN, condition));
+            }
+            let filter = Some(filter);
+
             let objects = state.store.all_objects(cal.id).await.map_err(internal)?;
-            let filter = super::filter::parse(&text);
             for o in &objects {
                 if let Some(f) = &filter {
                     let parsed = crate::ical::parse_calendar(&o.ics);
@@ -333,17 +342,32 @@ pub async fn report(
             }
         }
         Some("sync-collection") => {
-            // The client sends back the token it last saw. An absent or
-            // unreadable token means "I have nothing", and the correct answer
-            // is the full collection rather than an error -- that is how a
-            // client recovers after its state is lost.
-            let since = xml::parse_sync_token_request(&text)
-                .and_then(|t| props::parse_sync_token(&t))
-                .unwrap_or(0);
-            let requested = match xml::parse_propfind(&text) {
-                Ok(PropfindBody::Prop(p)) => p,
-                _ => vec![PropName::dav("getetag")],
+            // An absent or empty token means "I have nothing": the correct
+            // answer is the whole collection, because that is how a client
+            // performs its first sync or recovers after losing its state.
+            //
+            // A token that is present but unreadable is a different thing
+            // entirely, and RFC 6578 is explicit that it must be refused.
+            // Answering it with a full resync looks like success, so a client
+            // whose tokens are corrupt -- truncated in storage, from another
+            // server, from a collection that was deleted and recreated --
+            // never finds out, and quietly refetches everything forever.
+            let since = match xml::parse_sync_token_request(&text) {
+                None => 0,
+                Some(t) if t.trim().is_empty() => 0,
+                Some(t) => match props::parse_sync_token(&t) {
+                    // Past the collection's own counter: cannot have come
+                    // from here.
+                    Some(n) if n <= cal.sync_seq => n,
+                    _ => {
+                        return Err(precondition(StatusCode::FORBIDDEN, "valid-sync-token"));
+                    }
+                },
             };
+            let mut requested = xml::parse_report_props(&text);
+            if requested.is_empty() {
+                requested.push(PropName::dav("getetag"));
+            }
             let wants_data = requested.iter().any(|p| p.local == "calendar-data");
 
             let changed = state
@@ -530,16 +554,38 @@ pub async fn put(
     let ics = String::from_utf8(raw.to_vec())
         .map_err(|_| precondition(StatusCode::BAD_REQUEST, "valid-calendar-data"))?;
 
-    // Rejected here rather than stored and puzzled over later: an object with
-    // no parsable component has no bounds to index, and one with no UID is
-    // not addressable. The parser itself is deliberately more permissive --
-    // it is also what filters run against, and refusing to read an object is
-    // not the same as refusing to store it.
+    // Rejected here rather than stored and puzzled over later. The parser
+    // itself is deliberately more permissive -- it is also what filters run
+    // against, and refusing to *read* an object is not the same as refusing
+    // to store it.
+    let calendar = crate::ical::parse_calendar(&ics)
+        .ok_or_else(|| precondition(StatusCode::BAD_REQUEST, "valid-calendar-data"))?;
+    if let Err(condition) = crate::ical::validate_object(&calendar) {
+        return Err(precondition(StatusCode::FORBIDDEN, condition));
+    }
     let parsed = crate::ical::parse(&ics)
-        .filter(|c| !c.uid.is_empty())
         .ok_or_else(|| precondition(StatusCode::BAD_REQUEST, "valid-calendar-object-resource"))?;
 
     let existing = state.store.object(c.id, &uri).await.map_err(internal)?;
+
+    // The UID is part of what the URL means. Changing it turns an update into
+    // a different event wearing the old one's URL, and every client that
+    // cached the old UID now disagrees with the server about what lives here.
+    if let Some(old) = &existing {
+        if old.uid != parsed.uid {
+            return Err(precondition(StatusCode::FORBIDDEN, "no-uid-conflict"));
+        }
+    }
+    if let Some(other) = state
+        .store
+        .object_with_uid(c.id, &parsed.uid, &uri)
+        .await
+        .map_err(internal)?
+    {
+        tracing::debug!(uid = %parsed.uid, %other, "rejecting duplicate UID");
+        return Err(precondition(StatusCode::FORBIDDEN, "no-uid-conflict"));
+    }
+
     check_preconditions(&parts.headers, existing.as_ref().map(|o| o.etag.as_str()))?;
 
     let etag = state

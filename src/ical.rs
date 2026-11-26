@@ -361,6 +361,53 @@ pub fn overlaps(c: &Component, from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
     }
 }
 
+/// What is wrong with this object, as a CalDAV precondition name.
+///
+/// RFC 4791 4.1 is narrow about what one calendar resource may hold: one
+/// component type, one UID, and the recurrence set of a single event. A
+/// server that accepts more stores something no client can represent -- and
+/// the client that sent it is usually not the one that has to deal with it.
+pub fn validate_object(cal: &Component) -> Result<(), &'static str> {
+    // VTIMEZONE is infrastructure, not content: it may accompany anything.
+    let components: Vec<&Component> = cal
+        .children
+        .iter()
+        .filter(|c| !c.kind.eq_ignore_ascii_case("VTIMEZONE"))
+        .collect();
+
+    if components.is_empty() {
+        return Err("valid-calendar-object-resource");
+    }
+
+    let kind = &components[0].kind;
+    if components.iter().any(|c| &c.kind != kind) {
+        return Err("valid-calendar-object-resource");
+    }
+
+    let uid = &components[0].uid;
+    if uid.is_empty() {
+        return Err("valid-calendar-object-resource");
+    }
+    // Several components in one resource are a recurring event and its
+    // overrides, which share the master's UID by definition. Different UIDs
+    // mean two unrelated events filed under one URL.
+    if components.iter().any(|c| &c.uid != uid) {
+        return Err("valid-calendar-object-resource");
+    }
+
+    for c in &components {
+        if let Some(block) = &c.recurrence {
+            use std::str::FromStr;
+            if rrule::RRuleSet::from_str(block).is_err() {
+                // A rule the server cannot expand is a rule whose occurrences
+                // it will silently omit from every time-range query.
+                return Err("valid-calendar-data");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Does this component overlap `[from, to)`, by the rule for its kind?
 ///
 /// RFC 4791 9.9 is not one rule but several, and the differences are not

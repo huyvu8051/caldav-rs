@@ -80,11 +80,23 @@ pub fn parse_propfind(body: &str) -> Result<PropfindBody, XmlError> {
                 let (ns, local) = split_qname(e.name().as_ref(), &reader, &e)?;
                 match (found_root, local.as_str()) {
                     (false, "propfind") => found_root = true,
+                    (false, other) => {
+                        return Err(XmlError::Parse(format!(
+                            "root is <{other}>, not <propfind>"
+                        )))
+                    }
                     (true, "prop") => in_prop = true,
                     (true, "allprop") => return Ok(PropfindBody::AllProp),
                     (true, "propname") => return Ok(PropfindBody::PropName),
                     (true, _) if in_prop => props.push(PropName { ns, local }),
-                    _ => {}
+                    // A direct child of <propfind> that is none of the three
+                    // RFC 4918 allows. Answering 207 to it tells the client
+                    // its request was understood when it was not.
+                    (true, other) => {
+                        return Err(XmlError::Parse(format!(
+                            "<{other}> is not prop, allprop or propname"
+                        )))
+                    }
                 }
             }
             Ok(Event::End(e)) => {
@@ -106,6 +118,68 @@ pub fn parse_propfind(body: &str) -> Result<PropfindBody, XmlError> {
         return Err(XmlError::Parse("no <propfind> element".into()));
     }
     Ok(PropfindBody::Prop(props))
+}
+
+/// The `<prop>` list out of any REPORT body.
+///
+/// `parse_propfind` cannot do this: it insists on a `<propfind>` root, which
+/// is right for PROPFIND and wrong for every REPORT. Routing REPORT bodies
+/// through it made each one fail and fall back to etag-only, so a
+/// calendar-query asking for calendar-data got hrefs and ETags, a 200 status,
+/// and no data -- a request that looks entirely successful and answers
+/// nothing.
+pub fn parse_report_props(body: &str) -> Vec<PropName> {
+    let mut reader = Reader::from_str(body);
+    reader.config_mut().trim_text(true);
+    let mut props = Vec::new();
+    // Nesting depth below <prop>. Only its direct children are property
+    // names: the elements inside <calendar-data> -- <expand>, <comp>,
+    // <limit-recurrence-set> -- modify that one property and are not
+    // properties themselves.
+    let mut below: Option<usize> = None;
+
+    loop {
+        match reader.read_event() {
+            // Empty is a self-closing element: it opens and closes at once,
+            // so it never changes the depth.
+            Ok(Event::Empty(e)) => {
+                let Ok((ns, local)) = split_qname(e.name().as_ref(), &reader, &e) else {
+                    continue;
+                };
+                if below == Some(0) {
+                    props.push(PropName { ns, local });
+                }
+            }
+            Ok(Event::Start(e)) => {
+                let Ok((ns, local)) = split_qname(e.name().as_ref(), &reader, &e) else {
+                    continue;
+                };
+                match below {
+                    None => {
+                        if local == "prop" {
+                            below = Some(0);
+                        }
+                    }
+                    Some(0) => {
+                        props.push(PropName { ns, local });
+                        below = Some(1);
+                    }
+                    Some(d) => below = Some(d + 1),
+                }
+            }
+            Ok(Event::End(_)) => {
+                below = match below {
+                    Some(0) => None,
+                    Some(d) => Some(d - 1),
+                    None => None,
+                };
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+    }
+    props
 }
 
 /// Hrefs out of a `calendar-multiget`, in document order.
@@ -547,5 +621,51 @@ mod tests {
     fn hrefs_are_escaped_too() {
         let r = Response::new("/calendars/alice/a&b/");
         assert!(multistatus(&[r]).contains("/calendars/alice/a&amp;b/"));
+    }
+}
+
+#[cfg(test)]
+mod report_prop_tests {
+    use super::*;
+
+    #[test]
+    fn finds_props_under_a_report_root() {
+        // The bug this exists for: parse_propfind insists on a <propfind>
+        // root, so every REPORT fell back to etag-only and calendar-data was
+        // silently never sent.
+        let body = r#"<?xml version="1.0"?>
+<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <D:prop><D:getetag/><C:calendar-data/></D:prop>
+  <C:filter><C:comp-filter name="VCALENDAR"/></C:filter>
+</C:calendar-query>"#;
+        let props = parse_report_props(body);
+        assert_eq!(props.len(), 2, "{props:?}");
+        assert!(props.iter().any(|p| p.local == "calendar-data"));
+    }
+
+    #[test]
+    fn modifiers_inside_calendar_data_are_not_properties() {
+        // <expand> asks for a different rendering of calendar-data. Counting
+        // it as a property of its own would put an <expand/> element in the
+        // response.
+        let body = r#"<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <D:prop><C:calendar-data><C:expand start="20260101T000000Z" end="20260102T000000Z"/></C:calendar-data></D:prop>
+</C:calendar-query>"#;
+        let props = parse_report_props(body);
+        assert_eq!(props.len(), 1, "{props:?}");
+        assert_eq!(props[0].local, "calendar-data");
+    }
+
+    #[test]
+    fn a_propfind_body_with_a_stray_child_is_refused() {
+        // 207 to this says "understood"; it was not understood.
+        let body = r#"<D:propfind xmlns:D="DAV:"><D:bogus/></D:propfind>"#;
+        assert!(parse_propfind(body).is_err());
+    }
+
+    #[test]
+    fn a_propfind_body_that_is_not_a_propfind_is_refused() {
+        let body = r#"<D:sync-collection xmlns:D="DAV:"><D:prop><D:getetag/></D:prop></D:sync-collection>"#;
+        assert!(parse_propfind(body).is_err());
     }
 }

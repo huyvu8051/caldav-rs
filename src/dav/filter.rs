@@ -246,6 +246,63 @@ fn close(
     }
 }
 
+/// Component names this server will filter on, and what may nest inside
+/// each. RFC 4791 requires a server to reject a filter naming something it
+/// does not support rather than quietly returning everything -- the two
+/// answers look identical to a client, and only one of them is honest.
+fn known_children(kind: &str) -> Option<&'static [&'static str]> {
+    Some(match kind.to_ascii_uppercase().as_str() {
+        "VCALENDAR" => &["VEVENT", "VTODO", "VJOURNAL", "VFREEBUSY", "VTIMEZONE"],
+        "VEVENT" | "VTODO" => &["VALARM"],
+        "VJOURNAL" | "VFREEBUSY" => &[],
+        "VALARM" => &[],
+        "VTIMEZONE" => &["STANDARD", "DAYLIGHT"],
+        "STANDARD" | "DAYLIGHT" => &[],
+        _ => return None,
+    })
+}
+
+/// Checks a parsed filter against what this server can actually answer.
+///
+/// Returns the precondition name to report, or `Ok` if the filter is usable.
+pub fn validate(root: &CompFilter) -> Result<(), &'static str> {
+    if !root.name.eq_ignore_ascii_case("VCALENDAR") {
+        return Err("valid-filter");
+    }
+    check_comp(root)
+}
+
+fn check_comp(f: &CompFilter) -> Result<(), &'static str> {
+    let Some(allowed) = known_children(&f.name) else {
+        return Err("supported-filter");
+    };
+    if let Some(tr) = &f.time_range {
+        // A range with neither bound selects everything, which is what the
+        // client would have got by omitting it -- so it is a mistake, not a
+        // shorthand, and RFC 4791 requires at least one.
+        if tr.start.is_none() && tr.end.is_none() {
+            return Err("valid-filter");
+        }
+    }
+    for sub in &f.comps {
+        if !allowed.iter().any(|a| sub.name.eq_ignore_ascii_case(a)) {
+            return Err("supported-filter");
+        }
+        check_comp(sub)?;
+    }
+    for p in &f.props {
+        if let Some(tr) = &p.time_range {
+            if tr.start.is_none() && tr.end.is_none() {
+                return Err("valid-filter");
+            }
+        }
+        if p.name.trim().is_empty() {
+            return Err("valid-filter");
+        }
+    }
+    Ok(())
+}
+
 /// Does this object pass the filter?
 ///
 /// `calendar` is the whole object as a tree -- `ical::parse_calendar` -- not

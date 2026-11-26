@@ -156,6 +156,30 @@ impl Store {
 
     /// Multiget asks for a specific set of hrefs. One query, not one per href:
     /// a client syncing a month asks for hundreds at a time.
+    /// The resource already holding this UID, if any other one does.
+    ///
+    /// CalDAV keys a calendar by UID as well as by URL: two resources with the
+    /// same UID is the `no-uid-conflict` precondition, and a client that
+    /// creates one gets two copies of the same event that it then cannot
+    /// reconcile.
+    pub async fn object_with_uid(
+        &self,
+        calendar_id: i64,
+        uid: &str,
+        excluding_uri: &str,
+    ) -> Result<Option<String>> {
+        let row = sqlx::query_scalar::<_, String>(
+            "SELECT uri FROM calendar_object
+             WHERE calendar_id = $1 AND uid = $2 AND uri <> $3 LIMIT 1",
+        )
+        .bind(calendar_id)
+        .bind(uid)
+        .bind(excluding_uri)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
     pub async fn objects_by_uri(
         &self,
         calendar_id: i64,

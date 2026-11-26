@@ -130,8 +130,8 @@ async fn if_match_succeeds_when_the_version_is_current() {
 
 #[tokio::test]
 async fn an_object_with_no_uid_is_refused_with_a_condition() {
-    // A bare 400 tells a client only that something was wrong. The condition
-    // element says which rule it broke, and clients do read it.
+    // A bare status tells a client only that something was wrong. The
+    // condition element says which rule it broke, and clients do read it.
     let app = app().await;
     let (status, body) = put_raw(
         &app,
@@ -140,7 +140,9 @@ async fn an_object_with_no_uid_is_refused_with_a_condition() {
         &[],
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // 403, per RFC 4791: a CalDAV precondition is a forbidden request, not a
+    // malformed one. The body did parse.
+    assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.contains("valid-calendar-object-resource"), "{body}");
 }
 
@@ -325,9 +327,12 @@ async fn sync_collection_reports_deletions() {
 }
 
 #[tokio::test]
-async fn an_unreadable_sync_token_resyncs_instead_of_failing() {
-    // How a client recovers after losing its state. An error here would leave
-    // it stuck.
+async fn an_unreadable_sync_token_is_refused() {
+    // RFC 6578: a token the server does not recognise is an error, not a cue
+    // to resync. Resyncing looks like success, so a client whose tokens are
+    // corrupt -- truncated in storage, from another server, from a collection
+    // that was deleted and recreated -- never learns it, and refetches the
+    // whole collection on every sync forever.
     let app = app().await;
     let (status, body) = send(
         &app,
@@ -335,6 +340,24 @@ async fn an_unreadable_sync_token_resyncs_instead_of_failing() {
         "/calendars/alice/work/",
         "1",
         &sync_with("urn:some-other-servers-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.contains("valid-sync-token"), "{body}");
+}
+
+#[tokio::test]
+async fn an_empty_sync_token_still_resyncs() {
+    // The other half of the rule, and the one the refusal above must not
+    // break: no token at all means a first sync, and the answer is the whole
+    // collection. This is how a client recovers after losing its state.
+    let app = app().await;
+    let (status, body) = send(
+        &app,
+        "REPORT",
+        "/calendars/alice/work/",
+        "1",
+        &sync_with(""),
     )
     .await;
     assert_eq!(status, StatusCode::MULTI_STATUS);
