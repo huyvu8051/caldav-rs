@@ -77,3 +77,18 @@ CREATE TABLE IF NOT EXISTS calendar_change (
 );
 
 CREATE INDEX IF NOT EXISTS calendar_change_seq_idx ON calendar_change (calendar_id, sync_seq);
+
+-- A home-level sync-token, which is the form Apple's clients ask for. It
+-- cannot be derived from the per-calendar counters: each calendar numbers
+-- its own changes, so a single number over several of them names no
+-- consistent point. The principal gets its own counter, bumped in the same
+-- transaction as the calendar's, and the change log records both.
+--
+-- A sequence would have been the obvious choice and the wrong one: values
+-- are assigned at insert and committed in another order, so a token holding
+-- the highest value seen skips any transaction that took a lower number and
+-- committed later. Incrementing a row serialises writes per principal, which
+-- for a calendar server is no constraint at all, and leaves no gaps.
+ALTER TABLE principal ADD COLUMN IF NOT EXISTS sync_seq bigint NOT NULL DEFAULT 1;
+ALTER TABLE calendar_change ADD COLUMN IF NOT EXISTS home_seq bigint NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS calendar_change_home_idx ON calendar_change (home_seq);

@@ -95,13 +95,39 @@ pub fn fill_principal(res: &mut Response, requested: &[PropName], p: &Principal)
     }
 }
 
-pub fn fill_home(res: &mut Response, requested: &[PropName], p: &Principal) {
+/// `sync_seq` is the home's own counter, not a calendar's. Apple's clients
+/// sync the home rather than each calendar, and a home that reports no
+/// sync-token sends them back to walking every collection.
+pub fn fill_home(res: &mut Response, requested: &[PropName], p: &Principal, sync_seq: i64) {
     for name in requested {
         let value = match (name.ns.as_str(), name.local.as_str()) {
             (NS_DAV, "resourcetype") => Some(PropValue::Raw("<D:collection/>".into())),
             (NS_DAV, "displayname") => Some(PropValue::Text("Calendars".into())),
             (NS_DAV, "current-user-principal") | (NS_DAV, "owner") => {
                 Some(PropValue::Href(format!("/principals/{}/", p.username)))
+            }
+            (NS_DAV, "sync-token") => Some(PropValue::Text(sync_token(sync_seq))),
+            (NS_CS, "getctag") => Some(PropValue::Text(ctag(sync_seq))),
+            (NS_DAV, "supported-report-set") => Some(PropValue::Raw(
+                "<D:supported-report><D:report><D:sync-collection/></D:report></D:supported-report>"
+                    .into(),
+            )),
+            _ => None,
+        };
+        place(res, name, value);
+    }
+}
+
+/// The collection that lists principals. Only the authenticated one is ever
+/// in it: there is no directory here, and advertising other people's
+/// principals would be a disclosure rather than a feature.
+pub fn fill_principal_set(res: &mut Response, requested: &[PropName], user: &str) {
+    for name in requested {
+        let value = match (name.ns.as_str(), name.local.as_str()) {
+            (NS_DAV, "resourcetype") => Some(PropValue::Raw("<D:collection/>".into())),
+            (NS_DAV, "displayname") => Some(PropValue::Text("Principals".into())),
+            (NS_DAV, "current-user-principal") => {
+                Some(PropValue::Href(format!("/principals/{user}/")))
             }
             _ => None,
         };

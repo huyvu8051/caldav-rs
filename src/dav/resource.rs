@@ -7,6 +7,7 @@
 //!
 //! ```text
 //! /                               Root
+//! /principals/                    PrincipalSet
 //! /principals/<user>/             Principal
 //! /calendars/<user>/              CalendarHome
 //! /calendars/<user>/<cal>/        Calendar
@@ -17,6 +18,9 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resource {
     Root,
+    /// `/principals/` itself. A client that walks down from the root looks
+    /// for it, and a 404 there reads as "this server has no principals".
+    PrincipalSet,
     Principal {
         user: String,
     },
@@ -39,6 +43,7 @@ impl Resource {
         let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
         Some(match parts.as_slice() {
             [] => Resource::Root,
+            ["principals"] => Resource::PrincipalSet,
             ["principals", user] => Resource::Principal { user: dec(user)? },
             ["calendars", user] => Resource::CalendarHome { user: dec(user)? },
             ["calendars", user, cal] => Resource::Calendar {
@@ -62,6 +67,7 @@ impl Resource {
     pub fn href(&self) -> String {
         match self {
             Resource::Root => "/".into(),
+            Resource::PrincipalSet => "/principals/".into(),
             Resource::Principal { user } => format!("/principals/{}/", enc(user)),
             Resource::CalendarHome { user } => format!("/calendars/{}/", enc(user)),
             Resource::Calendar { user, cal } => format!("/calendars/{}/{}/", enc(user), enc(cal)),
@@ -78,7 +84,7 @@ impl Resource {
     /// The user this path belongs to, for the authorisation check.
     pub fn owner(&self) -> Option<&str> {
         match self {
-            Resource::Root => None,
+            Resource::Root | Resource::PrincipalSet => None,
             Resource::Principal { user }
             | Resource::CalendarHome { user }
             | Resource::Calendar { user, .. }

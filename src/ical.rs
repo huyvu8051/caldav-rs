@@ -361,6 +361,51 @@ pub fn overlaps(c: &Component, from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
     }
 }
 
+/// Several calendar objects merged into one VCALENDAR.
+///
+/// This is what Apple's server answers to a GET on a calendar collection, and
+/// what the iCalendar-export links in most clients expect. It is a text
+/// operation on purpose: re-serialising from the parsed form would normalise
+/// away property order, parameter quoting and X- properties that the client
+/// which wrote them may compare against later.
+pub fn merge(objects: &[String]) -> String {
+    let mut out = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//caldav-rs//EN\r\n");
+    for ics in objects {
+        let lines = unfold(ics);
+        let mut depth = 0usize;
+        for line in &lines {
+            let upper = line.to_ascii_uppercase();
+            // The wrapper of each object is dropped; everything between is
+            // kept exactly as it arrived.
+            if upper.starts_with("BEGIN:VCALENDAR") {
+                depth += 1;
+                continue;
+            }
+            if upper.starts_with("END:VCALENDAR") {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            if depth == 0 {
+                continue;
+            }
+            // Calendar-level properties belong to the wrapper, not to the
+            // components, and repeating them once per object produces a file
+            // with several VERSIONs.
+            if upper.starts_with("VERSION:")
+                || upper.starts_with("PRODID:")
+                || upper.starts_with("CALSCALE:")
+                || upper.starts_with("METHOD:")
+            {
+                continue;
+            }
+            out.push_str(line);
+            out.push_str("\r\n");
+        }
+    }
+    out.push_str("END:VCALENDAR\r\n");
+    out
+}
+
 /// What is wrong with this object, as a CalDAV precondition name.
 ///
 /// RFC 4791 4.1 is narrow about what one calendar resource may hold: one

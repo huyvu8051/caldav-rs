@@ -162,9 +162,20 @@ pub async fn propfind(
             props::fill_principal(&mut r, &requested, &user);
             responses.push(r);
         }
-        Resource::CalendarHome { user: u } => {
+        Resource::PrincipalSet => {
             let mut r = Response::new(resource.href());
-            props::fill_home(&mut r, &requested, &user);
+            props::fill_principal_set(&mut r, &requested, &user.username);
+            responses.push(r);
+            if depth >= 1 {
+                let mut pr = Response::new(format!("/principals/{}/", user.username));
+                props::fill_principal(&mut pr, &requested, &user);
+                responses.push(pr);
+            }
+        }
+        Resource::CalendarHome { user: u } => {
+            let home_seq = state.store.home_sync_seq(user.id).await.map_err(internal)?;
+            let mut r = Response::new(resource.href());
+            props::fill_home(&mut r, &requested, &user, home_seq);
             responses.push(r);
             if depth >= 1 {
                 let cals = state.store.calendars(user.id).await.map_err(internal)?;
@@ -242,6 +253,26 @@ pub async fn report(
     if !props::may_access(&resource, &user.username) {
         return Err(StatusCode::NOT_FOUND.into_response());
     }
+    let raw = axum::body::to_bytes(body, 8 << 20)
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
+    let text = String::from_utf8_lossy(&raw);
+
+    // The report type is the root element. Dispatch on it rather than on the
+    // path, because all of them arrive at the same URL.
+    let kind = root_element(&text);
+    let mut responses = Vec::new();
+
+    // sync-collection is the one report that also applies a level up: Apple's
+    // clients sync the calendar home rather than each calendar in it, and
+    // answering 403 there sends them back to walking every collection on
+    // every poll.
+    if let (Resource::CalendarHome { user: u }, Some("sync-collection")) =
+        (&resource, kind.as_deref())
+    {
+        return home_sync(&state, &user, u, &text).await;
+    }
+
     let (u, cal_uri) = match &resource {
         Resource::Calendar { user: u, cal } => (u.clone(), cal.clone()),
         _ => return Err(StatusCode::FORBIDDEN.into_response()),
@@ -252,16 +283,6 @@ pub async fn report(
         .await
         .map_err(internal)?
         .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
-
-    let raw = axum::body::to_bytes(body, 8 << 20)
-        .await
-        .map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
-    let text = String::from_utf8_lossy(&raw);
-
-    // The report type is the root element. Dispatch on it rather than on the
-    // path, because all three arrive at the same URL.
-    let kind = root_element(&text);
-    let mut responses = Vec::new();
 
     match kind.as_deref() {
         Some("calendar-multiget") => {
@@ -434,6 +455,97 @@ pub async fn report(
     ))
 }
 
+/// `sync-collection` against the calendar home: the same report, over every
+/// calendar the principal owns, keyed on the home's own counter.
+async fn home_sync(
+    state: &AppState,
+    user: &crate::store::Principal,
+    user_name: &str,
+    text: &str,
+) -> Result<HttpResponse, HttpResponse> {
+    let current = state.store.home_sync_seq(user.id).await.map_err(internal)?;
+    let since = match xml::parse_sync_token_request(text) {
+        None => 0,
+        Some(t) if t.trim().is_empty() => 0,
+        Some(t) => match props::parse_sync_token(&t) {
+            Some(n) if n <= current => n,
+            _ => return Err(precondition(StatusCode::FORBIDDEN, "valid-sync-token")),
+        },
+    };
+
+    let mut requested = xml::parse_report_props(text);
+    if requested.is_empty() {
+        requested.push(PropName::dav("getetag"));
+    }
+    let wants_data = requested.iter().any(|p| p.local == "calendar-data");
+
+    let changed = state
+        .store
+        .home_changes_since(user.id, since)
+        .await
+        .map_err(internal)?;
+
+    let mut responses = Vec::new();
+    for (cal_uri, uri, op) in &changed {
+        let href = Resource::Object {
+            user: user_name.to_string(),
+            cal: cal_uri.clone(),
+            uri: uri.clone(),
+        }
+        .href();
+        if *op == 3 {
+            responses.push(Response::gone(href));
+            continue;
+        }
+        let Some(cal) = state
+            .store
+            .calendar(user.id, cal_uri)
+            .await
+            .map_err(internal)?
+        else {
+            continue;
+        };
+        // Deleted and recreated between the log row and this read: the change
+        // log is append-only and outlives the object, so a missing one here
+        // is reported gone rather than skipped.
+        let found = if wants_data {
+            state
+                .store
+                .objects_by_uri(cal.id, std::slice::from_ref(uri))
+                .await
+                .map_err(internal)?
+                .into_iter()
+                .next()
+        } else {
+            None
+        };
+        match (wants_data, found) {
+            (true, Some(o)) => {
+                let mut r = Response::new(href);
+                fill_object_full(&mut r, &requested, &o);
+                responses.push(r);
+            }
+            (true, None) => responses.push(Response::gone(href)),
+            (false, _) => {
+                let metas = state.store.object_metas(cal.id).await.map_err(internal)?;
+                match metas.into_iter().find(|m| &m.uri == uri) {
+                    Some(m) => {
+                        let mut r = Response::new(href);
+                        props::fill_object_meta(&mut r, &requested, &m);
+                        responses.push(r);
+                    }
+                    None => responses.push(Response::gone(href)),
+                }
+            }
+        }
+    }
+
+    Ok(xml_response(
+        StatusCode::MULTI_STATUS,
+        xml::multistatus_with_token(&responses, &props::sync_token(current)),
+    ))
+}
+
 fn fill_object_full(
     res: &mut Response,
     requested: &[PropName],
@@ -468,6 +580,29 @@ pub async fn get(
     if !props::may_access(&resource, &user.username) {
         return Err(StatusCode::NOT_FOUND.into_response());
     }
+    // GET on a calendar is how most clients offer "export", and how a plain
+    // browser or curl gets anything useful out of the server at all. RFC 4791
+    // does not require it; 405 is legal and unhelpful.
+    if let Resource::Calendar { cal, .. } = &resource {
+        let c = state
+            .store
+            .calendar(user.id, cal)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+        let objects = state.store.all_objects(c.id).await.map_err(internal)?;
+        let bodies: Vec<String> = objects.into_iter().map(|o| o.ics).collect();
+        let body = crate::ical::merge(&bodies);
+        return Ok(HttpResponse::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/calendar; charset=utf-8")
+            // The collection's ctag: the aggregate changes exactly when the
+            // collection does.
+            .header(header::ETAG, format!("\"{}\"", c.sync_seq))
+            .body(Body::from(body))
+            .unwrap());
+    }
+
     let Resource::Object { cal, uri, .. } = resource else {
         return Err(StatusCode::METHOD_NOT_ALLOWED.into_response());
     };

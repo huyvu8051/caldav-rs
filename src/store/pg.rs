@@ -221,6 +221,17 @@ impl Store {
         .fetch_one(&mut *tx)
         .await?
         .get("sync_seq");
+        // The home's own counter, bumped in the same transaction so the two
+        // can never disagree about whether this change happened.
+        let home_seq: i64 = sqlx::query(
+            "UPDATE principal SET sync_seq = sync_seq + 1
+             WHERE id = (SELECT principal_id FROM calendar WHERE id = $1)
+             RETURNING sync_seq",
+        )
+        .bind(calendar_id)
+        .fetch_one(&mut *tx)
+        .await?
+        .get("sync_seq");
 
         let existed: bool = sqlx::query(
             "SELECT EXISTS (SELECT 1 FROM calendar_object WHERE calendar_id = $1 AND uri = $2)",
@@ -252,11 +263,12 @@ impl Store {
         .await?;
 
         sqlx::query(
-            "INSERT INTO calendar_change (calendar_id, sync_seq, uri, operation)
-             VALUES ($1,$2,$3,$4)",
+            "INSERT INTO calendar_change (calendar_id, sync_seq, home_seq, uri, operation)
+             VALUES ($1,$2,$3,$4,$5)",
         )
         .bind(calendar_id)
         .bind(seq)
+        .bind(home_seq)
         .bind(uri)
         .bind(if existed { 2i16 } else { 1i16 })
         .execute(&mut *tx)
@@ -264,6 +276,40 @@ impl Store {
 
         tx.commit().await?;
         Ok(etag)
+    }
+
+    /// The calendar home's own sync counter.
+    pub async fn home_sync_seq(&self, principal_id: i64) -> Result<i64> {
+        Ok(
+            sqlx::query_scalar::<_, i64>("SELECT sync_seq FROM principal WHERE id = $1")
+                .bind(principal_id)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Changes across every calendar in the home, newest state per resource,
+    /// each with the calendar it belongs to so an href can be built.
+    pub async fn home_changes_since(
+        &self,
+        principal_id: i64,
+        since: i64,
+    ) -> Result<Vec<(String, String, i16)>> {
+        let rows = sqlx::query(
+            "SELECT DISTINCT ON (c.uri, ch.uri) c.uri AS cal_uri, ch.uri AS uri, ch.operation
+             FROM calendar_change ch
+             JOIN calendar c ON c.id = ch.calendar_id
+             WHERE c.principal_id = $1 AND ch.home_seq > $2
+             ORDER BY c.uri, ch.uri, ch.home_seq DESC",
+        )
+        .bind(principal_id)
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| (r.get("cal_uri"), r.get("uri"), r.get("operation")))
+            .collect())
     }
 
     /// Changes since `since`, newest state per uri. RFC 6578 wants one entry
@@ -345,14 +391,27 @@ impl Store {
         .fetch_one(&mut *tx)
         .await?
         .get("sync_seq");
+        // The home's own counter, bumped in the same transaction so the two
+        // can never disagree about whether this change happened.
+        let home_seq: i64 = sqlx::query(
+            "UPDATE principal SET sync_seq = sync_seq + 1
+             WHERE id = (SELECT principal_id FROM calendar WHERE id = $1)
+             RETURNING sync_seq",
+        )
+        .bind(calendar_id)
+        .fetch_one(&mut *tx)
+        .await?
+        .get("sync_seq");
         // The row in calendar_object is gone; this is the only remaining
         // record that it ever existed, and the only way sync-collection can
         // report the deletion.
         sqlx::query(
-            "INSERT INTO calendar_change (calendar_id, sync_seq, uri, operation) VALUES ($1,$2,$3,3)",
+            "INSERT INTO calendar_change (calendar_id, sync_seq, home_seq, uri, operation)
+             VALUES ($1,$2,$3,$4,3)",
         )
         .bind(calendar_id)
         .bind(seq)
+        .bind(home_seq)
         .bind(uri)
         .execute(&mut *tx)
         .await?;
