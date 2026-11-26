@@ -114,6 +114,65 @@ No client known to this project sends one — busy time is asked for with
 
 ---
 
+## Properties and reports a client may ask for
+
+None of these breaks a request outright -- an unknown property comes back
+`404` inside the multistatus, which is the correct answer and what a client
+expects for anything optional. They are listed in the order a real client is
+likely to miss them.
+
+### `DAV:current-user-privilege-set`
+
+The one worth doing next. Some clients read it to decide whether a collection
+is writable and present it read-only when they cannot tell. Behaviour without
+it is client-dependent rather than uniformly broken, which is the awkward
+kind of gap: it works until it doesn't, on someone else's machine.
+
+### `CALDAV:supported-collation-set`
+
+RFC 4791 7.5.1. A client that checks before using `i;unicode-casemap` gets no
+answer. Both collations are implemented, so this is the server failing to
+advertise what it can already do.
+
+### `DAV:expand-property` REPORT
+
+Apple's clients use it during discovery to fetch a principal's properties in
+one round trip instead of several. They fall back cleanly, so the cost is
+latency, not failure. Note that an unrecognised REPORT currently returns 400;
+that is correct for a malformed body and arguably wrong here, where the body
+is well-formed and names a report this server does not implement.
+
+### `DAV:principal-property-search`, `DAV:principal-search-property-set`
+
+Attendee lookup -- "who can I invite?". Only meaningful alongside scheduling,
+which is absent, so these are blocked behind the same decision.
+
+### `DAV:quota-available-bytes`, `DAV:quota-used-bytes`
+
+RFC 4331. Apple asks for them on a calendar home. Nothing here enforces a
+quota, so the honest answer is to leave them absent rather than invent a
+number.
+
+### Server limits: `min-date-time`, `max-date-time`, `max-instances`, `max-attendees-per-instance`
+
+RFC 4791 5.2.6-5.2.9. `max-resource-size` is advertised; these four are not.
+A client cannot learn the limits up front and finds them by being refused.
+
+### `DAV:creationdate`
+
+Trivial, and currently absent; `getlastmodified` is there.
+
+### MKCOL creates a calendar
+
+`MKCOL` is dispatched to the same handler as `MKCALENDAR`, so a client asking
+for a plain collection gets a calendar. Nothing in this server has a use for
+a plain collection, which is why it was never separated, but the request is
+being answered with something other than what it asked for.
+
+### VAVAILABILITY (RFC 7953), managed attachments (RFC 8607), timezones by reference (RFC 7809)
+
+Not implemented, and not asked for by any client this project has seen.
+
 ## Operational, not protocol
 
 ### Accounts can only be created from the command line
