@@ -12,6 +12,8 @@
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
+use crate::ical;
+
 pub const NS_DAV: &str = "DAV:";
 pub const NS_CALDAV: &str = "urn:ietf:params:xml:ns:caldav";
 pub const NS_CS: &str = "http://calendarserver.org/ns/";
@@ -180,6 +182,140 @@ pub fn parse_report_props(body: &str) -> Vec<PropName> {
         }
     }
     props
+}
+
+/// What the `<C:calendar-data>` in a REPORT body asked for.
+///
+/// This is the second pass `parse_report_props` deliberately does not do.
+/// That function returns the *names* of the requested properties, and for
+/// that purpose the elements inside `<calendar-data>` are not properties --
+/// counting them as such would put an `<expand/>` element in the response.
+/// But they are not noise either: they say which bytes of the object the
+/// client wants. Both readings are needed, so there are two functions rather
+/// than one with a wider contract.
+///
+/// An absent or childless `<calendar-data/>` yields the default view, which
+/// `ical::render` answers with the stored object unchanged.
+pub fn parse_calendar_data(body: &str) -> ical::CalendarView {
+    let mut reader = Reader::from_str(body);
+    reader.config_mut().trim_text(true);
+
+    let mut view = ical::CalendarView::default();
+    // Depth below `<calendar-data>`; `None` while outside it.
+    let mut below: Option<usize> = None;
+    // Open `<comp>` elements. The tree is assembled on the way out, when each
+    // one closes and its children are known.
+    let mut comps: Vec<ical::CompSelect> = Vec::new();
+
+    loop {
+        match reader.read_event() {
+            // Self-closing: it opens and closes at once, so it never changes
+            // the depth. `<C:expand/>` and `<C:allprop/>` arrive this way, and
+            // so does the common `<C:comp name="VEVENT"/>`.
+            Ok(Event::Empty(e)) => {
+                if below.is_none() {
+                    continue;
+                }
+                let local = local_of(e.name().as_ref()).to_string();
+                open(&local, &e, &mut view, &mut comps);
+                close(&local, &mut view, &mut comps);
+            }
+            Ok(Event::Start(e)) => {
+                let local = local_of(e.name().as_ref()).to_string();
+                match below {
+                    None => {
+                        if local == "calendar-data" {
+                            below = Some(0);
+                        }
+                    }
+                    Some(d) => {
+                        open(&local, &e, &mut view, &mut comps);
+                        below = Some(d + 1);
+                    }
+                }
+            }
+            Ok(Event::End(e)) => match below {
+                // `</calendar-data>`. There is only one per report body, and
+                // reading on would let a second `<prop>` block overwrite it.
+                Some(0) => break,
+                Some(d) => {
+                    close(local_of(e.name().as_ref()), &mut view, &mut comps);
+                    below = Some(d - 1);
+                }
+                None => {}
+            },
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+    }
+    view
+}
+
+fn open(
+    local: &str,
+    e: &quick_xml::events::BytesStart,
+    view: &mut ical::CalendarView,
+    comps: &mut Vec<ical::CompSelect>,
+) {
+    match local {
+        "expand" => view.expand = Some(range(e)),
+        "limit-recurrence-set" => view.limit_recurrence_set = Some(range(e)),
+        "limit-freebusy-set" => view.limit_freebusy_set = Some(range(e)),
+        "comp" => comps.push(ical::CompSelect {
+            name: attr(e, "name"),
+            ..Default::default()
+        }),
+        // Inside a `<comp>` these mean "everything at this level"; outside
+        // one they have nothing to apply to.
+        "allprop" => {
+            if let Some(c) = comps.last_mut() {
+                c.allprop = true;
+            }
+        }
+        "allcomp" => {
+            if let Some(c) = comps.last_mut() {
+                c.allcomp = true;
+            }
+        }
+        // CalDAV's `<C:prop name="UID"/>`, not DAV's `<D:prop>` container --
+        // the walk only gets here below `<calendar-data>`, where the DAV one
+        // cannot appear.
+        "prop" => {
+            if let Some(c) = comps.last_mut() {
+                c.props.push(attr(e, "name"));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn close(local: &str, view: &mut ical::CalendarView, comps: &mut Vec<ical::CompSelect>) {
+    if local != "comp" {
+        return;
+    }
+    let Some(done) = comps.pop() else {
+        return;
+    };
+    match comps.last_mut() {
+        Some(parent) => parent.comps.push(done),
+        None => view.comp = Some(done),
+    }
+}
+
+fn range(e: &quick_xml::events::BytesStart) -> ical::Range {
+    ical::Range {
+        start: ical::parse_stamp(&attr(e, "start")),
+        end: ical::parse_stamp(&attr(e, "end")),
+    }
+}
+
+fn attr(e: &quick_xml::events::BytesStart, name: &str) -> String {
+    e.attributes()
+        .flatten()
+        .find(|a| local_of(a.key.as_ref()) == name)
+        .and_then(|a| String::from_utf8(a.value.to_vec()).ok())
+        .unwrap_or_default()
 }
 
 /// Hrefs out of a `calendar-multiget`, in document order.
@@ -667,5 +803,153 @@ mod report_prop_tests {
     fn a_propfind_body_that_is_not_a_propfind_is_refused() {
         let body = r#"<D:sync-collection xmlns:D="DAV:"><D:prop><D:getetag/></D:prop></D:sync-collection>"#;
         assert!(parse_propfind(body).is_err());
+    }
+}
+
+#[cfg(test)]
+mod calendar_data_tests {
+    use super::*;
+
+    const NS: &str = r#"xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav""#;
+
+    fn stamp(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+        ical::parse_stamp(s)
+    }
+
+    #[test]
+    fn a_plain_calendar_data_asks_for_nothing() {
+        // The common case, and the one that must stay byte-exact: no
+        // modifiers means the stored object goes out untouched.
+        let body = format!(
+            r#"<C:calendar-query {NS}><D:prop><C:calendar-data/></D:prop></C:calendar-query>"#
+        );
+        let view = parse_calendar_data(&body);
+        assert!(view.is_verbatim());
+        assert_eq!(view, ical::CalendarView::default());
+    }
+
+    #[test]
+    fn reads_the_expand_window() {
+        let body = format!(
+            r#"<C:calendar-query {NS}><D:prop><C:calendar-data>
+                 <C:expand start="20260101T000000Z" end="20260201T000000Z"/>
+               </C:calendar-data></D:prop></C:calendar-query>"#
+        );
+        let view = parse_calendar_data(&body);
+        assert_eq!(view.expand.unwrap().start, stamp("20260101T000000Z"));
+        assert_eq!(view.expand.unwrap().end, stamp("20260201T000000Z"));
+        assert!(!view.is_verbatim());
+    }
+
+    #[test]
+    fn reads_limit_recurrence_set_and_limit_freebusy_set() {
+        let body = format!(
+            r#"<C:calendar-query {NS}><D:prop><C:calendar-data>
+                 <C:limit-recurrence-set start="20260101T000000Z" end="20260201T000000Z"/>
+                 <C:limit-freebusy-set start="20260101T000000Z" end="20260201T000000Z"/>
+               </C:calendar-data></D:prop></C:calendar-query>"#
+        );
+        let view = parse_calendar_data(&body);
+        assert!(view.limit_recurrence_set.is_some());
+        assert!(view.limit_freebusy_set.is_some());
+        assert!(!view.is_verbatim());
+    }
+
+    #[test]
+    fn builds_the_comp_tree_from_rfc_4791s_own_example() {
+        // Lifted from RFC 4791 7.8.1, which is the shape clients send.
+        let body = format!(
+            r#"<C:calendar-query {NS}><D:prop><C:calendar-data>
+                 <C:comp name="VCALENDAR">
+                   <C:prop name="VERSION"/>
+                   <C:comp name="VEVENT">
+                     <C:prop name="SUMMARY"/>
+                     <C:prop name="UID"/>
+                     <C:comp name="VALARM"/>
+                   </C:comp>
+                   <C:comp name="VTIMEZONE"/>
+                 </C:comp>
+               </C:calendar-data></D:prop></C:calendar-query>"#
+        );
+        let cal = parse_calendar_data(&body).comp.expect("a comp tree");
+        assert_eq!(cal.name, "VCALENDAR");
+        assert_eq!(cal.props, vec!["VERSION"]);
+        assert_eq!(cal.comps.len(), 2);
+        let event = &cal.comps[0];
+        assert_eq!(event.name, "VEVENT");
+        assert_eq!(event.props, vec!["SUMMARY", "UID"]);
+        assert_eq!(event.comps[0].name, "VALARM");
+        assert_eq!(cal.comps[1].name, "VTIMEZONE");
+        // Nothing said "all", so nothing means all.
+        assert!(!cal.allprop && !cal.allcomp);
+    }
+
+    #[test]
+    fn allprop_and_allcomp_attach_to_the_comp_they_are_inside() {
+        let body = format!(
+            r#"<C:calendar-query {NS}><D:prop><C:calendar-data>
+                 <C:comp name="VCALENDAR">
+                   <C:allprop/>
+                   <C:comp name="VEVENT"><C:allcomp/><C:prop name="UID"/></C:comp>
+                 </C:comp>
+               </C:calendar-data></D:prop></C:calendar-query>"#
+        );
+        let cal = parse_calendar_data(&body).comp.unwrap();
+        assert!(cal.allprop);
+        assert!(!cal.allcomp);
+        assert!(cal.comps[0].allcomp);
+        assert!(!cal.comps[0].allprop);
+        assert_eq!(cal.comps[0].props, vec!["UID"]);
+    }
+
+    #[test]
+    fn the_dav_prop_container_is_not_read_as_a_caldav_prop() {
+        // `<D:prop>` wraps `<C:calendar-data>` and `<C:prop name=…>` lives
+        // inside it. Reading the wrapper as a property selector would put a
+        // nameless entry at the head of every selection and return nothing.
+        let body = format!(
+            r#"<C:calendar-query {NS}><D:prop><D:getetag/><C:calendar-data>
+                 <C:comp name="VCALENDAR"><C:prop name="VERSION"/></C:comp>
+               </C:calendar-data></D:prop></C:calendar-query>"#
+        );
+        let cal = parse_calendar_data(&body).comp.unwrap();
+        assert_eq!(cal.props, vec!["VERSION"]);
+    }
+
+    #[test]
+    fn the_two_parses_of_one_body_do_not_tread_on_each_other() {
+        // `parse_report_props` returns the direct children of `<prop>` and
+        // nothing below them; this returns what is below `<calendar-data>`
+        // and no property names. Both readings of the same bytes are needed,
+        // which is why there are two functions rather than one.
+        let body = format!(
+            r#"<C:calendar-query {NS}><D:prop><D:getetag/><C:calendar-data>
+                 <C:expand start="20260101T000000Z" end="20260201T000000Z"/>
+               </C:calendar-data></D:prop></C:calendar-query>"#
+        );
+        let props = parse_report_props(&body);
+        assert_eq!(props.len(), 2, "{props:?}");
+        assert!(props.iter().any(|p| p.local == "calendar-data"));
+        assert!(props.iter().all(|p| p.local != "expand"));
+        assert!(parse_calendar_data(&body).expand.is_some());
+    }
+
+    #[test]
+    fn a_body_with_no_calendar_data_at_all_is_the_default_view() {
+        let body =
+            format!(r#"<D:sync-collection {NS}><D:prop><D:getetag/></D:prop></D:sync-collection>"#);
+        assert!(parse_calendar_data(&body).is_verbatim());
+    }
+
+    #[test]
+    fn a_missing_bound_is_left_open_rather_than_invented() {
+        let body = format!(
+            r#"<C:calendar-query {NS}><D:prop><C:calendar-data>
+                 <C:expand start="20260101T000000Z"/>
+               </C:calendar-data></D:prop></C:calendar-query>"#
+        );
+        let r = parse_calendar_data(&body).expand.unwrap();
+        assert_eq!(r.start, stamp("20260101T000000Z"));
+        assert_eq!(r.end, None);
     }
 }

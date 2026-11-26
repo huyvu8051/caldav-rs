@@ -268,6 +268,10 @@ pub async fn report(
     // path, because all of them arrive at the same URL.
     let kind = root_element(&text);
     let mut responses = Vec::new();
+    // What the `<C:calendar-data>` element asked for, read once: every report
+    // below answers the same body, and the modifiers are the same for every
+    // object in it.
+    let view = xml::parse_calendar_data(&text);
 
     // sync-collection is the one report that also applies a level up: Apple's
     // clients sync the calendar home rather than each calendar in it, and
@@ -342,7 +346,7 @@ pub async fn report(
                 match found.iter().find(|o| &o.uri == uri) {
                     Some(o) => {
                         let mut r = Response::new(canonical);
-                        fill_object_full(&mut r, &requested, o);
+                        fill_object_full(&mut r, &requested, o, &view);
                         responses.push(r);
                     }
                     None => responses.push(Response::gone(canonical)),
@@ -410,7 +414,7 @@ pub async fn report(
                 }
                 .href();
                 let mut r = Response::new(href);
-                fill_object_full(&mut r, &requested, o);
+                fill_object_full(&mut r, &requested, o, &view);
                 responses.push(r);
             }
         }
@@ -477,7 +481,7 @@ pub async fn report(
                     Some(o) => {
                         let mut r = Response::new(href);
                         if wants_data {
-                            fill_object_full(&mut r, &requested, o);
+                            fill_object_full(&mut r, &requested, o, &view);
                         } else {
                             let meta = crate::store::ObjectMeta {
                                 uri: o.uri.clone(),
@@ -530,6 +534,7 @@ async fn home_sync(
         requested.push(PropName::dav("getetag"));
     }
     let wants_data = requested.iter().any(|p| p.local == "calendar-data");
+    let view = xml::parse_calendar_data(text);
 
     let changed = state
         .store
@@ -574,7 +579,7 @@ async fn home_sync(
         match (wants_data, found) {
             (true, Some(o)) => {
                 let mut r = Response::new(href);
-                fill_object_full(&mut r, &requested, &o);
+                fill_object_full(&mut r, &requested, &o, &view);
                 responses.push(r);
             }
             (true, None) => responses.push(Response::gone(href)),
@@ -598,10 +603,18 @@ async fn home_sync(
     ))
 }
 
+/// Fills a response for an object, `<C:calendar-data>` included.
+///
+/// `view` is what the `<calendar-data>` element asked for. It used to be
+/// ignored entirely: the element was recognised as a requested property and
+/// the whole stored object came back, so `<C:expand>` and a `<C:comp>`
+/// selection were parsed by the client, sent, and silently discarded here --
+/// a request that looks answered and is not.
 fn fill_object_full(
     res: &mut Response,
     requested: &[PropName],
     obj: &crate::store::CalendarObject,
+    view: &crate::ical::CalendarView,
 ) {
     let meta = crate::store::ObjectMeta {
         uri: obj.uri.clone(),
@@ -614,8 +627,14 @@ fn fill_object_full(
         .cloned()
         .partition(|p| p.local == "calendar-data");
     props::fill_object_meta(res, &rest, &meta);
+    if data.is_empty() {
+        return;
+    }
+    // Rendered once even when asked for twice: a view is not cheap, and a
+    // body repeating the same property is already malformed.
+    let rendered = crate::ical::render(&obj.ics, view);
     for name in data {
-        res.set(name, xml::PropValue::Text(obj.ics.clone()));
+        res.set(name, xml::PropValue::Text(rendered.clone()));
     }
 }
 

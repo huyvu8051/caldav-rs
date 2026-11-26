@@ -600,6 +600,632 @@ pub(crate) fn occurrences_in(
         .collect()
 }
 
+/// A `start=`/`end=` attribute off one of the `<C:calendar-data>` modifiers.
+/// RFC 4791 requires these to be UTC, and the `Z` is part of that form.
+pub fn parse_stamp(s: &str) -> Option<DateTime<Utc>> {
+    if s.is_empty() {
+        return None;
+    }
+    parse_datetime(s, s.len() == 8)
+}
+
+// ---------------------------------------------------------------------------
+// `<C:calendar-data>` views -- RFC 4791 9.6
+// ---------------------------------------------------------------------------
+
+/// The window an `<expand>` or `<limit-recurrence-set>` names.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Range {
+    pub start: Option<DateTime<Utc>>,
+    pub end: Option<DateTime<Utc>>,
+}
+
+impl Range {
+    /// RFC 4791 makes both bounds required on these elements, but a client
+    /// that omits one has still said something usable, and refusing the whole
+    /// report over it helps nobody. An open end is not infinity in practice:
+    /// the expansion needs a ceiling or an unterminated daily rule runs to the
+    /// recurrence crate's own limit. Same century `filter.rs` settles on, for
+    /// the same reason.
+    fn bounds(&self) -> (DateTime<Utc>, DateTime<Utc>) {
+        (
+            self.start
+                .unwrap_or_else(|| Utc.with_ymd_and_hms(1900, 1, 1, 0, 0, 0).unwrap()),
+            self.end
+                .unwrap_or_else(|| Utc.with_ymd_and_hms(2100, 1, 1, 0, 0, 0).unwrap()),
+        )
+    }
+}
+
+/// One `<C:comp name="…">` of a partial-retrieval request.
+///
+/// `allprop` and `allcomp` mean "everything at this level", and their absence
+/// is not the same thing: RFC 4791 9.6.1 defines the content model as
+/// `((allprop | prop*), (allcomp | comp*))`, so a `<comp>` that names no
+/// properties has asked for none of them, not for all of them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CompSelect {
+    pub name: String,
+    pub allprop: bool,
+    pub allcomp: bool,
+    pub props: Vec<String>,
+    pub comps: Vec<CompSelect>,
+}
+
+/// Everything a `<C:calendar-data>` asked for beyond "the object as stored".
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CalendarView {
+    pub expand: Option<Range>,
+    pub limit_recurrence_set: Option<Range>,
+    pub limit_freebusy_set: Option<Range>,
+    /// The `<C:comp>` tree. `None` is "the whole object".
+    pub comp: Option<CompSelect>,
+}
+
+impl CalendarView {
+    /// Nothing was asked for that changes the bytes, so the stored object can
+    /// go out exactly as it arrived -- which is the case this server cares
+    /// about most, and the one every client hits.
+    pub fn is_verbatim(&self) -> bool {
+        self.expand.is_none()
+            && self.limit_recurrence_set.is_none()
+            && self.limit_freebusy_set.is_none()
+            && self.comp.is_none()
+    }
+}
+
+/// The object as its own lines, nested by BEGIN/END.
+///
+/// `Component` already models the nesting, but it models it as *parsed*
+/// values: rebuilding text from it would reorder properties against their
+/// sub-components and normalise parameter quoting. This keeps each line as a
+/// string and only ever drops or replaces whole lines.
+#[derive(Debug, Clone)]
+struct Block {
+    kind: String,
+    /// The BEGIN and END lines as they arrived, so even those are not
+    /// re-cased on the way out.
+    begin: String,
+    end: String,
+    /// Properties and sub-components interleaved in document order. Keeping
+    /// them in one list is the point: a VEVENT whose VALARM sits between two
+    /// properties comes back out that way.
+    items: Vec<Item>,
+}
+
+#[derive(Debug, Clone)]
+enum Item {
+    Prop { name: String, raw: String },
+    Comp(Block),
+}
+
+impl Block {
+    /// The same component with no contents -- a view is built by refilling it.
+    fn shell(&self) -> Block {
+        Block {
+            kind: self.kind.clone(),
+            begin: self.begin.clone(),
+            end: self.end.clone(),
+            items: Vec::new(),
+        }
+    }
+}
+
+/// BEGIN/END into one tree of lines. Unbalanced input is completed rather than
+/// rejected, for the reason `build` gives: a reader used to *answer* a request
+/// that returns nothing on slightly-off input drops the object silently.
+fn blocks(lines: &[String]) -> Option<Block> {
+    /// A finished component goes to its parent, or becomes the root. A second
+    /// top-level component is dropped: a calendar object is one VCALENDAR,
+    /// and anything after it is not part of the view being built.
+    fn finished(done: Block, stack: &mut [Block], root: &mut Option<Block>) {
+        match stack.last_mut() {
+            Some(parent) => parent.items.push(Item::Comp(done)),
+            None if root.is_none() => *root = Some(done),
+            None => {}
+        }
+    }
+
+    let mut stack: Vec<Block> = Vec::new();
+    let mut root: Option<Block> = None;
+
+    for line in lines {
+        let Some((name, _, value)) = split_line(line) else {
+            continue;
+        };
+        match name.as_str() {
+            "BEGIN" => {
+                let kind = value.to_ascii_uppercase();
+                stack.push(Block {
+                    begin: line.clone(),
+                    end: format!("END:{kind}"),
+                    kind,
+                    items: Vec::new(),
+                });
+            }
+            "END" => {
+                let Some(mut done) = stack.pop() else {
+                    continue;
+                };
+                done.end = line.clone();
+                finished(done, &mut stack, &mut root);
+            }
+            _ => {
+                if let Some(b) = stack.last_mut() {
+                    b.items.push(Item::Prop {
+                        name,
+                        raw: line.clone(),
+                    });
+                }
+            }
+        }
+    }
+    while let Some(done) = stack.pop() {
+        finished(done, &mut stack, &mut root);
+    }
+    root
+}
+
+/// Back to text. CRLF throughout, per RFC 5545 3.1.
+///
+/// Lines come back unfolded. 3.1 says a line SHOULD NOT exceed 75 octets, not
+/// MUST NOT, and `merge` already emits unfolded lines for the same reason:
+/// re-folding is a second rewriting of the client's own bytes for no gain.
+fn write_block(out: &mut String, b: &Block) {
+    out.push_str(&b.begin);
+    out.push_str("\r\n");
+    for item in &b.items {
+        match item {
+            Item::Prop { raw, .. } => {
+                out.push_str(raw);
+                out.push_str("\r\n");
+            }
+            Item::Comp(c) => write_block(out, c),
+        }
+    }
+    out.push_str(&b.end);
+    out.push_str("\r\n");
+}
+
+/// Just enough of a block parsed to place it in time. The lines are the same
+/// ones; this is the view of them the recurrence rules need.
+fn component_of(b: &Block) -> Component {
+    let mut c = Component::empty(b.kind.clone());
+    for item in &b.items {
+        if let Item::Prop { raw, .. } = item {
+            if let Some((name, params, value)) = split_line(raw) {
+                c.props.push(Prop {
+                    name,
+                    params,
+                    value,
+                    raw: raw.clone(),
+                });
+            }
+        }
+    }
+    finish(&mut c);
+    c
+}
+
+/// Partial retrieval, RFC 4791 9.6.1/9.6.4/9.6.5.
+///
+/// Returns `None` when the selection names a component this object does not
+/// have at that level, which is how an entirely unmatched request ends up
+/// empty rather than silently whole.
+fn select(b: &Block, sel: &CompSelect) -> Option<Block> {
+    if !b.kind.eq_ignore_ascii_case(&sel.name) {
+        return None;
+    }
+    let mut out = b.shell();
+    for item in &b.items {
+        match item {
+            Item::Prop { name, .. } => {
+                if sel.allprop || sel.props.iter().any(|p| p.eq_ignore_ascii_case(name)) {
+                    out.items.push(item.clone());
+                }
+            }
+            Item::Comp(c) => {
+                if sel.allcomp {
+                    out.items.push(item.clone());
+                } else if let Some(sub) = sel
+                    .comps
+                    .iter()
+                    .find(|s| s.name.eq_ignore_ascii_case(&c.kind))
+                {
+                    if let Some(kept) = select(c, sub) {
+                        out.items.push(Item::Comp(kept));
+                    }
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// `YYYYMMDDTHHMMSSZ`, or `;VALUE=DATE:YYYYMMDD` for a whole-day component.
+///
+/// RFC 4791 9.6.5 requires expanded instances to carry UTC times, which is
+/// also the only form this server can honestly write: it reads `TZID=` as UTC
+/// already, so keeping the original parameter would claim a conversion that
+/// never happened.
+fn stamp_line(name: &str, t: DateTime<Utc>, all_day: bool) -> String {
+    if all_day {
+        format!("{name};VALUE=DATE:{}", t.format("%Y%m%d"))
+    } else {
+        format!("{name}:{}", t.format("%Y%m%dT%H%M%SZ"))
+    }
+}
+
+fn is_recurrence_prop(name: &str) -> bool {
+    matches!(name, "RRULE" | "RDATE" | "EXDATE" | "EXRULE")
+}
+
+/// `RDATE`/`EXDATE` with every value pinned to UTC, for `utc_rule`.
+fn utc_dates(p: &Prop) -> String {
+    let is_date = p.param("VALUE").map(|v| v.eq_ignore_ascii_case("DATE")) == Some(true);
+    let mut out = Vec::new();
+    for v in p.value.split(',') {
+        match parse_datetime(v, is_date || v.len() == 8) {
+            Some(t) => out.push(t.format("%Y%m%dT%H%M%SZ").to_string()),
+            // A PERIOD-valued RDATE, or anything else not modelled here. The
+            // line that arrived is a better answer than a mangled one.
+            None => return p.raw.clone(),
+        }
+    }
+    format!("{}:{}", p.name, out.join(","))
+}
+
+/// The recurrence block with every date in it pinned to UTC.
+///
+/// `Component::recurrence` hands the engine the lines as they arrived, and a
+/// floating or `VALUE=DATE` DTSTART carries no zone -- so the engine reads it
+/// in the machine's local time while every other date in this module is read
+/// as UTC. For a `time-range` filter the two differ by at most the local
+/// offset and the answer is still yes-or-no. For an expansion the offset is
+/// the difference between the 5th and the 4th, and it ends up in the response
+/// as a date the client then displays.
+///
+/// EXDATE and RDATE are converted with it: they have to match the generated
+/// occurrences exactly, so moving DTSTART without them would silently stop an
+/// exception from applying.
+fn utc_rule(c: &Component) -> Option<String> {
+    c.recurrence.as_ref()?;
+    let start = c.start?;
+    let mut out = format!("DTSTART:{}", start.format("%Y%m%dT%H%M%SZ"));
+    for p in &c.props {
+        match p.name.as_str() {
+            "RRULE" => {
+                out.push('\n');
+                out.push_str(&p.raw);
+            }
+            "RDATE" | "EXDATE" => {
+                out.push('\n');
+                out.push_str(&utc_dates(p));
+            }
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+/// One occurrence of `master`, as lines.
+///
+/// Everything that is not a date is the master's own line, unchanged. DURATION
+/// is deliberately among those: it is the same length for every instance, so
+/// the line that arrived is still the right one and rewriting it would only
+/// lose its formatting.
+fn instance(master: &Block, c: &Component, occ: DateTime<Utc>, span: Duration) -> Block {
+    let mut out = master.shell();
+    let all_day = c.all_day;
+    let mut placed = false;
+    for item in &master.items {
+        match item {
+            Item::Prop { name, .. } if is_recurrence_prop(name) => {}
+            // The master has none; a stale one would contradict the id below.
+            Item::Prop { name, .. } if name == "RECURRENCE-ID" => {}
+            Item::Prop { name, .. } if name == "DTSTART" => {
+                out.items.push(Item::Prop {
+                    name: "DTSTART".into(),
+                    raw: stamp_line("DTSTART", occ, all_day),
+                });
+                out.items.push(Item::Prop {
+                    name: "RECURRENCE-ID".into(),
+                    raw: stamp_line("RECURRENCE-ID", occ, all_day),
+                });
+                placed = true;
+            }
+            Item::Prop { name, .. } if name == "DTEND" => out.items.push(Item::Prop {
+                name: "DTEND".into(),
+                raw: stamp_line("DTEND", occ + span, all_day),
+            }),
+            Item::Prop { name, .. } if name == "DUE" => out.items.push(Item::Prop {
+                name: "DUE".into(),
+                raw: stamp_line("DUE", occ + span, all_day),
+            }),
+            // VALARMs belong to the instance and travel with it untouched.
+            _ => out.items.push(item.clone()),
+        }
+    }
+    if !placed {
+        out.items.insert(
+            0,
+            Item::Prop {
+                name: "RECURRENCE-ID".into(),
+                raw: stamp_line("RECURRENCE-ID", occ, all_day),
+            },
+        );
+    }
+    out
+}
+
+/// An override, with any recurrence property removed. RFC 4791 9.6.5 forbids
+/// them in expanded output, and an override carrying an RRULE would make a
+/// client re-expand a set the server has already expanded for it.
+fn without_recurrence(b: &Block) -> Block {
+    let mut out = b.shell();
+    for item in &b.items {
+        match item {
+            Item::Prop { name, .. } if is_recurrence_prop(name) => {}
+            _ => out.items.push(item.clone()),
+        }
+    }
+    out
+}
+
+/// `<C:expand>` -- RFC 4791 9.6.5.
+///
+/// The recurrence set becomes one component per instance, each with a
+/// RECURRENCE-ID, its own DTSTART/DTEND, and none of the rules that generated
+/// it. The occurrences come from `occurrences_in`, the same expander
+/// `time-range` filtering uses: a second one would be a second set of answers
+/// to the same question.
+fn expand_set(cal: &Block, range: Range) -> Block {
+    let (from, to) = range.bounds();
+    let mut out = cal.shell();
+
+    // Calendar-level properties belong to the wrapper and are untouched.
+    for item in &cal.items {
+        if let Item::Prop { .. } = item {
+            out.items.push(item.clone());
+        }
+    }
+
+    let parts: Vec<(Block, Component)> = cal
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Comp(b) => Some((b.clone(), component_of(b))),
+            _ => None,
+        })
+        .collect();
+
+    // VTIMEZONE is dropped rather than kept: 9.6.5 requires expanded
+    // instances to carry no reference to one, and every stamp written below
+    // is UTC, so the definitions have nothing left to serve.
+    let mut used: Vec<bool> = parts
+        .iter()
+        .map(|(b, _)| b.kind.eq_ignore_ascii_case("VTIMEZONE"))
+        .collect();
+
+    for i in 0..parts.len() {
+        if used[i] || parts[i].1.instant("RECURRENCE-ID").is_some() {
+            // Overrides are emitted by the master whose instance they
+            // replace, not on their own account.
+            continue;
+        }
+        used[i] = true;
+        let comp = &parts[i].1;
+        let Some(start) = comp.start else {
+            // Nothing to place in time, so expansion has no opinion about it.
+            out.items.push(Item::Comp(parts[i].0.clone()));
+            continue;
+        };
+        let span = comp.end.unwrap_or(start) - start;
+        let Some(rule) = utc_rule(comp) else {
+            if overlaps_in(comp, None, from, to) {
+                out.items.push(Item::Comp(without_recurrence(&parts[i].0)));
+            }
+            continue;
+        };
+        for occ in occurrences_in(&rule, from - span, to) {
+            let override_at = (0..parts.len()).find(|&j| {
+                j != i
+                    && !used[j]
+                    && parts[j].1.uid == comp.uid
+                    && parts[j].1.instant("RECURRENCE-ID") == Some(occ)
+            });
+            match override_at {
+                Some(j) => {
+                    used[j] = true;
+                    if overlaps_in(&parts[j].1, None, from, to) {
+                        out.items.push(Item::Comp(without_recurrence(&parts[j].0)));
+                    }
+                }
+                None => {
+                    let inst = instance(&parts[i].0, comp, occ, span);
+                    if overlaps_in(&component_of(&inst), None, from, to) {
+                        out.items.push(Item::Comp(inst));
+                    }
+                }
+            }
+        }
+    }
+
+    // An override whose RECURRENCE-ID the rule never produces -- an instance
+    // that was moved and then EXDATEd, say. Dropping it would lose an event
+    // the client knows about; a superset never makes a client wrong.
+    for i in 0..parts.len() {
+        if !used[i] && overlaps_in(&parts[i].1, None, from, to) {
+            out.items.push(Item::Comp(without_recurrence(&parts[i].0)));
+        }
+    }
+    out
+}
+
+/// `<C:limit-recurrence-set>` -- RFC 4791 9.6.6.
+///
+/// The master stays whole, rules and all; only the overrides are filtered. The
+/// difference from `expand` is the whole point: the client still gets the rule
+/// and expands it itself, and only the exceptions it cannot derive are sent.
+fn limit_overrides(cal: &Block, range: Range) -> Block {
+    let (from, to) = range.bounds();
+    let mut out = cal.shell();
+    for item in &cal.items {
+        match item {
+            Item::Prop { .. } => out.items.push(item.clone()),
+            Item::Comp(b) => {
+                let c = component_of(b);
+                // VTIMEZONE is infrastructure and the master is what the
+                // overrides are exceptions to -- dropping either leaves the
+                // client with instances it cannot place.
+                let keep = b.kind.eq_ignore_ascii_case("VTIMEZONE")
+                    || c.instant("RECURRENCE-ID").is_none()
+                    || overlaps_in(&c, None, from, to);
+                if keep {
+                    out.items.push(item.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// One `start/end` or `start/duration` out of a FREEBUSY value (RFC 5545
+/// 3.3.9). The duration form is tried first: it is the only one that starts
+/// with a `P`, so there is no ambiguity to resolve.
+fn period(v: &str) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    let (a, b) = v.split_once('/')?;
+    let start = parse_datetime(a, a.len() == 8)?;
+    let end = match parse_duration(b) {
+        Some(d) => start + d,
+        None => parse_datetime(b, b.len() == 8)?,
+    };
+    Some((start, end))
+}
+
+/// `<C:limit-freebusy-set>` -- RFC 4791 9.6.7.
+///
+/// Only the FREEBUSY period values overlapping the window are returned, and a
+/// property left with none of them goes entirely. This applies to VFREEBUSY
+/// components a client has *stored* in the collection, which is a different
+/// thing from the VFREEBUSY this server computes for a `free-busy-query`:
+/// that report answers with a bare calendar body and never carries a
+/// `<calendar-data>` for this to reach.
+fn limit_freebusy(cal: &Block, range: Range) -> Block {
+    let (from, to) = range.bounds();
+    let mut out = cal.shell();
+    for item in &cal.items {
+        match item {
+            Item::Comp(b) if b.kind.eq_ignore_ascii_case("VFREEBUSY") => {
+                out.items.push(Item::Comp(trim_freebusy(b, from, to)));
+            }
+            _ => out.items.push(item.clone()),
+        }
+    }
+    out
+}
+
+fn trim_freebusy(b: &Block, from: DateTime<Utc>, to: DateTime<Utc>) -> Block {
+    let mut out = b.shell();
+    for item in &b.items {
+        let Item::Prop { name, raw } = item else {
+            out.items.push(item.clone());
+            continue;
+        };
+        if name != "FREEBUSY" {
+            out.items.push(item.clone());
+            continue;
+        }
+        let (Some(colon), Some((_, _, value))) = (find_value_colon(raw), split_line(raw)) else {
+            out.items.push(item.clone());
+            continue;
+        };
+        let all: Vec<&str> = value.split(',').collect();
+        let kept: Vec<&str> = all
+            .iter()
+            .copied()
+            .filter(|v| match period(v) {
+                // Half-open, like every other range in this module.
+                Some((s, e)) => s < to && e > from,
+                // A period this does not model. Kept: deleting a client's
+                // data on the strength of a parse failure is the worse of the
+                // two errors by a wide margin.
+                None => true,
+            })
+            .collect();
+        if kept.is_empty() {
+            continue;
+        }
+        if kept.len() == all.len() {
+            // Nothing was trimmed, so the line that arrived goes out as it
+            // arrived -- parameters, spacing and all.
+            out.items.push(item.clone());
+        } else {
+            // Everything up to the value colon is the client's own
+            // `FREEBUSY;FBTYPE=…` header and is reused rather than rebuilt.
+            out.items.push(Item::Prop {
+                name: name.clone(),
+                raw: format!("{}:{}", &raw[..colon], kept.join(",")),
+            });
+        }
+    }
+    out
+}
+
+/// The bytes that go inside a `<C:calendar-data>`, given what was asked for.
+///
+/// **This is the one place the module's no-re-serialisation rule is relaxed,
+/// and the only place it is safe to relax it.** Everywhere else, the stored
+/// object goes out as the client wrote it, because the client may compare its
+/// own formatting, ordering and X- properties against what comes back.
+/// `expand` and partial retrieval cannot do that: an instance that was never
+/// in the file has no original lines, and a `<C:prop name="UID"/>` is a
+/// request for *fewer* bytes than arrived. So text is produced here -- but by
+/// filtering and rewriting the lines that arrived rather than by printing a
+/// parsed struct, and only ever into a response body. Nothing on this path is
+/// written back to the store, so the stored bytes are still the client's own.
+///
+/// A view that asks for nothing is still answered verbatim, which keeps the
+/// common case -- a plain `<C:calendar-data/>` -- byte-identical to before.
+pub fn render(ics: &str, view: &CalendarView) -> String {
+    if view.is_verbatim() {
+        return ics.to_string();
+    }
+    let Some(root) = blocks(&unfold(ics)) else {
+        return ics.to_string();
+    };
+
+    // RFC 4791's content model makes these two alternatives, not a pair:
+    // `(expand | limit-recurrence-set)?`. Expansion already decides which
+    // overrides survive, so running both would filter a set that no longer
+    // has overrides in it.
+    let mut cal = match (view.expand, view.limit_recurrence_set) {
+        (Some(r), _) => expand_set(&root, r),
+        (None, Some(r)) => limit_overrides(&root, r),
+        (None, None) => root,
+    };
+
+    // Not an alternative to the two above: the content model is
+    // `(expand | limit-recurrence-set)?, limit-freebusy-set?`, so it composes
+    // with either, and it is applied after whichever ran.
+    if let Some(r) = view.limit_freebusy_set {
+        cal = limit_freebusy(&cal, r);
+    }
+
+    if let Some(sel) = &view.comp {
+        match select(&cal, sel) {
+            Some(c) => cal = c,
+            // The selection named something this object is not. Returning the
+            // whole object instead would answer a question nobody asked.
+            None => return String::new(),
+        }
+    }
+
+    let mut out = String::new();
+    write_block(&mut out, &cal);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -781,5 +1407,458 @@ RRULE:FREQ=DAILY;COUNT=3\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
             at("2026-01-09T00:00:00Z"),
             at("2026-01-10T00:00:00Z")
         ));
+    }
+}
+
+/// `<C:calendar-data>` views: expansion, override limiting, partial retrieval.
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+
+    fn at(s: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    fn range(from: &str, to: &str) -> Range {
+        Range {
+            start: Some(at(from)),
+            end: Some(at(to)),
+        }
+    }
+
+    /// A weekly Monday standup with one moved instance and a timezone.
+    const SERIES: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\n\
+BEGIN:VTIMEZONE\r\nTZID:UTC\r\nEND:VTIMEZONE\r\n\
+BEGIN:VEVENT\r\nUID:series\r\nDTSTAMP:20260101T000000Z\r\n\
+DTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\n\
+RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=4\r\nSUMMARY:Standup\r\nX-VENDOR-THING:keep me\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:series\r\nDTSTAMP:20260101T000000Z\r\n\
+RECURRENCE-ID:20260119T090000Z\r\nDTSTART:20260119T140000Z\r\nDTEND:20260119T150000Z\r\n\
+SUMMARY:Standup, moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    fn events(ics: &str) -> Vec<Component> {
+        parse_calendar(ics)
+            .unwrap()
+            .children
+            .into_iter()
+            .filter(|c| c.kind == "VEVENT")
+            .collect()
+    }
+
+    #[test]
+    fn a_view_that_asks_for_nothing_returns_the_stored_bytes() {
+        // The whole reason the module refuses to re-serialise. A plain
+        // <C:calendar-data/> must still be byte-for-byte what was stored,
+        // X- properties, ordering, folding and all.
+        let out = render(SERIES, &CalendarView::default());
+        assert_eq!(out, SERIES);
+    }
+
+    #[test]
+    fn expand_turns_a_rule_into_one_component_per_instance() {
+        let view = CalendarView {
+            expand: Some(range("2026-01-05T00:00:00Z", "2026-01-20T00:00:00Z")),
+            ..Default::default()
+        };
+        let out = render(SERIES, &view);
+        let evs = events(&out);
+        // 5th, 12th, 19th -- the 26th is outside the window.
+        assert_eq!(evs.len(), 3, "{out}");
+        assert_eq!(
+            evs.iter()
+                .map(|e| e.prop("RECURRENCE-ID").unwrap().value.clone())
+                .collect::<Vec<_>>(),
+            vec!["20260105T090000Z", "20260112T090000Z", "20260119T090000Z"]
+        );
+        // Each instance is placed at its own time, not the master's.
+        assert_eq!(evs[1].prop("DTSTART").unwrap().value, "20260112T090000Z");
+        assert_eq!(evs[1].prop("DTEND").unwrap().value, "20260112T100000Z");
+    }
+
+    #[test]
+    fn expanded_instances_carry_no_recurrence_properties() {
+        // RFC 4791 9.6.5. An instance that still holds its RRULE makes the
+        // client expand a set the server has already expanded for it, and the
+        // same meeting appears several times.
+        let view = CalendarView {
+            expand: Some(range("2026-01-05T00:00:00Z", "2026-02-01T00:00:00Z")),
+            ..Default::default()
+        };
+        let out = render(SERIES, &view);
+        assert!(!out.contains("RRULE"), "{out}");
+        assert!(!out.contains("RDATE"), "{out}");
+        assert!(!out.contains("EXDATE"), "{out}");
+        // 9.6.5 again: no VTIMEZONE, because every stamp above is now UTC.
+        assert!(!out.contains("BEGIN:VTIMEZONE"), "{out}");
+        // The wrapper's own properties survive -- a VCALENDAR with no VERSION
+        // is not a calendar.
+        assert!(out.contains("VERSION:2.0"), "{out}");
+    }
+
+    #[test]
+    fn an_override_replaces_the_instance_it_overrides() {
+        // The 19th was moved to 14:00. Expanding must yield the moved event
+        // once, not the moved one and the generated one as well.
+        let view = CalendarView {
+            expand: Some(range("2026-01-19T00:00:00Z", "2026-01-20T00:00:00Z")),
+            ..Default::default()
+        };
+        let out = render(SERIES, &view);
+        let evs = events(&out);
+        assert_eq!(evs.len(), 1, "{out}");
+        assert_eq!(evs[0].prop("DTSTART").unwrap().value, "20260119T140000Z");
+        assert_eq!(evs[0].prop("SUMMARY").unwrap().value, "Standup, moved");
+    }
+
+    #[test]
+    fn expansion_keeps_the_lines_it_did_not_have_to_touch() {
+        // The point of rewriting lines rather than printing a struct: a
+        // property the server has never heard of comes back as it arrived.
+        let view = CalendarView {
+            expand: Some(range("2026-01-05T00:00:00Z", "2026-01-06T00:00:00Z")),
+            ..Default::default()
+        };
+        let out = render(SERIES, &view);
+        assert!(out.contains("X-VENDOR-THING:keep me"), "{out}");
+    }
+
+    #[test]
+    fn an_all_day_series_expands_as_dates_not_timestamps() {
+        // DTSTART;VALUE=DATE rewritten as a UTC timestamp turns a holiday
+        // into a midnight appointment in every client west of Greenwich.
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:h\r\n\
+DTSTART;VALUE=DATE:20260105\r\nRRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Holiday\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let view = CalendarView {
+            expand: Some(range("2026-01-05T00:00:00Z", "2026-01-08T00:00:00Z")),
+            ..Default::default()
+        };
+        let out = render(ics, &view);
+        assert!(out.contains("DTSTART;VALUE=DATE:20260106"), "{out}");
+        assert!(out.contains("RECURRENCE-ID;VALUE=DATE:20260107"), "{out}");
+    }
+
+    #[test]
+    fn a_floating_dtstart_expands_where_this_server_says_it_is() {
+        // No `Z`, so the recurrence engine would read it in the machine's
+        // local time while every other date here is read as UTC. On a
+        // developer machine east of Greenwich that shifts the whole series
+        // back a day, and the wrong dates go out in the response. The test
+        // would pass by accident in UTC, which is exactly why it is written
+        // against an absolute expectation rather than against `Local`.
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:f\r\n\
+DTSTART:20260105T090000\r\nDTEND:20260105T100000\r\nRRULE:FREQ=DAILY;COUNT=3\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let view = CalendarView {
+            expand: Some(range("2026-01-05T00:00:00Z", "2026-01-08T00:00:00Z")),
+            ..Default::default()
+        };
+        let out = render(ics, &view);
+        assert_eq!(out.matches("BEGIN:VEVENT").count(), 3, "{out}");
+        assert!(out.contains("DTSTART:20260105T090000Z"), "{out}");
+        assert!(out.contains("DTSTART:20260107T090000Z"), "{out}");
+    }
+
+    #[test]
+    fn an_exdate_still_applies_after_the_rule_is_pinned_to_utc() {
+        // Moving DTSTART to UTC without moving EXDATE with it would leave the
+        // exception matching nothing, and the instance the client deleted
+        // would come back.
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x\r\n\
+DTSTART:20260105T090000\r\nDTEND:20260105T100000\r\nRRULE:FREQ=DAILY;COUNT=3\r\n\
+EXDATE:20260106T090000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let view = CalendarView {
+            expand: Some(range("2026-01-05T00:00:00Z", "2026-01-08T00:00:00Z")),
+            ..Default::default()
+        };
+        let out = render(ics, &view);
+        assert_eq!(out.matches("BEGIN:VEVENT").count(), 2, "{out}");
+        assert!(!out.contains("20260106T090000"), "{out}");
+    }
+
+    #[test]
+    fn an_rdate_adds_an_instance_the_rule_does_not_generate() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:rd\r\n\
+DTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\nRRULE:FREQ=WEEKLY;COUNT=1\r\n\
+RDATE:20260107T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let view = CalendarView {
+            expand: Some(range("2026-01-05T00:00:00Z", "2026-01-08T00:00:00Z")),
+            ..Default::default()
+        };
+        let out = render(ics, &view);
+        assert!(out.contains("RECURRENCE-ID:20260107T090000Z"), "{out}");
+    }
+
+    #[test]
+    fn a_duration_is_left_alone_because_it_is_the_same_for_every_instance() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:d\r\n\
+DTSTART:20260105T090000Z\r\nDURATION:PT90M\r\nRRULE:FREQ=DAILY;COUNT=2\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let view = CalendarView {
+            expand: Some(range("2026-01-05T00:00:00Z", "2026-01-07T00:00:00Z")),
+            ..Default::default()
+        };
+        let out = render(ics, &view);
+        assert_eq!(out.matches("DURATION:PT90M").count(), 2, "{out}");
+        assert!(out.contains("DTSTART:20260106T090000Z"), "{out}");
+    }
+
+    #[test]
+    fn a_non_recurring_event_outside_the_window_is_not_returned() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:one\r\n\
+DTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let view = CalendarView {
+            expand: Some(range("2026-02-01T00:00:00Z", "2026-02-02T00:00:00Z")),
+            ..Default::default()
+        };
+        assert!(events(&render(ics, &view)).is_empty());
+    }
+
+    #[test]
+    fn limit_recurrence_set_keeps_the_master_and_drops_distant_overrides() {
+        // The difference from expand: the rule survives, so the client still
+        // expands it itself and only the exceptions travel.
+        let view = CalendarView {
+            limit_recurrence_set: Some(range("2026-01-05T00:00:00Z", "2026-01-13T00:00:00Z")),
+            ..Default::default()
+        };
+        let out = render(SERIES, &view);
+        assert!(out.contains("RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=4"), "{out}");
+        // The 19th's override is outside the window.
+        assert!(!out.contains("Standup, moved"), "{out}");
+        assert_eq!(events(&out).len(), 1, "{out}");
+        // VTIMEZONE is infrastructure here, not something to strip: nothing
+        // was converted, so the references are still live.
+        assert!(out.contains("BEGIN:VTIMEZONE"), "{out}");
+    }
+
+    #[test]
+    fn limit_recurrence_set_keeps_an_override_inside_the_window() {
+        let view = CalendarView {
+            limit_recurrence_set: Some(range("2026-01-19T00:00:00Z", "2026-01-20T00:00:00Z")),
+            ..Default::default()
+        };
+        let out = render(SERIES, &view);
+        assert!(out.contains("Standup, moved"), "{out}");
+        assert_eq!(events(&out).len(), 2, "master plus the override: {out}");
+    }
+
+    #[test]
+    fn partial_retrieval_returns_only_the_named_properties() {
+        let view = CalendarView {
+            comp: Some(CompSelect {
+                name: "VCALENDAR".into(),
+                props: vec!["VERSION".into()],
+                comps: vec![CompSelect {
+                    name: "VEVENT".into(),
+                    props: vec!["UID".into(), "DTSTART".into()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let out = render(SERIES, &view);
+        assert!(out.contains("VERSION:2.0"), "{out}");
+        assert!(out.contains("UID:series"), "{out}");
+        assert!(out.contains("DTSTART:20260105T090000Z"), "{out}");
+        // Named nothing, so returned nothing -- RFC 4791 9.6.1's content
+        // model is `((allprop | prop*), (allcomp | comp*))`, and a <comp>
+        // that lists no properties has asked for none, not for all.
+        assert!(!out.contains("SUMMARY"), "{out}");
+        assert!(!out.contains("PRODID"), "{out}");
+        assert!(!out.contains("DTEND"), "{out}");
+        // VTIMEZONE was not named either.
+        assert!(!out.contains("BEGIN:VTIMEZONE"), "{out}");
+    }
+
+    #[test]
+    fn allprop_and_allcomp_mean_everything_at_that_level() {
+        let view = CalendarView {
+            comp: Some(CompSelect {
+                name: "VCALENDAR".into(),
+                allcomp: true,
+                props: vec!["VERSION".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let out = render(SERIES, &view);
+        assert!(out.contains("BEGIN:VTIMEZONE"), "{out}");
+        assert!(out.contains("SUMMARY:Standup"), "{out}");
+        assert!(
+            !out.contains("PRODID"),
+            "allcomp says nothing about props: {out}"
+        );
+
+        let view = CalendarView {
+            comp: Some(CompSelect {
+                name: "VCALENDAR".into(),
+                allprop: true,
+                comps: vec![CompSelect {
+                    name: "VEVENT".into(),
+                    props: vec!["UID".into()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let out = render(SERIES, &view);
+        assert!(out.contains("PRODID:-//Example//EN"), "{out}");
+        assert!(!out.contains("SUMMARY"), "{out}");
+        assert!(!out.contains("BEGIN:VTIMEZONE"), "{out}");
+    }
+
+    #[test]
+    fn a_selection_that_names_another_component_returns_nothing() {
+        // Returning the whole object would answer a question nobody asked,
+        // and the client has no way to tell the two apart.
+        let view = CalendarView {
+            comp: Some(CompSelect {
+                name: "VCARD".into(),
+                allprop: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(render(SERIES, &view), "");
+    }
+
+    #[test]
+    fn expand_and_a_selection_compose() {
+        // The modifiers are not alternatives: a client may ask for the
+        // instances *and* for only two properties of each.
+        let view = CalendarView {
+            expand: Some(range("2026-01-05T00:00:00Z", "2026-01-13T00:00:00Z")),
+            comp: Some(CompSelect {
+                name: "VCALENDAR".into(),
+                comps: vec![CompSelect {
+                    name: "VEVENT".into(),
+                    props: vec!["UID".into(), "RECURRENCE-ID".into()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let out = render(SERIES, &view);
+        assert_eq!(out.matches("BEGIN:VEVENT").count(), 2, "{out}");
+        assert!(out.contains("RECURRENCE-ID:20260112T090000Z"), "{out}");
+        assert!(!out.contains("DTSTART"), "{out}");
+        assert!(!out.contains("SUMMARY"), "{out}");
+    }
+
+    /// A stored VFREEBUSY with three busy periods on three different days.
+    const BUSY: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VFREEBUSY\r\nUID:fb\r\n\
+DTSTART:20260105T000000Z\r\nDTEND:20260108T000000Z\r\n\
+FREEBUSY;FBTYPE=BUSY:20260105T090000Z/PT1H,20260106T090000Z/20260106T100000Z,\
+20260107T090000Z/PT1H\r\n\
+ORGANIZER:mailto:a@example.com\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n";
+
+    #[test]
+    fn limit_freebusy_set_keeps_only_the_periods_in_range() {
+        let view = CalendarView {
+            limit_freebusy_set: Some(range("2026-01-06T00:00:00Z", "2026-01-07T00:00:00Z")),
+            ..Default::default()
+        };
+        let out = render(BUSY, &view);
+        assert!(out.contains("20260106T090000Z/20260106T100000Z"), "{out}");
+        assert!(!out.contains("20260105T090000Z"), "{out}");
+        assert!(!out.contains("20260107T090000Z"), "{out}");
+        // The client's own parameters on the surviving line are its own.
+        assert!(out.contains("FREEBUSY;FBTYPE=BUSY:"), "{out}");
+        // Everything that is not a FREEBUSY period is untouched.
+        assert!(out.contains("ORGANIZER:mailto:a@example.com"), "{out}");
+        assert!(out.contains("DTSTART:20260105T000000Z"), "{out}");
+    }
+
+    #[test]
+    fn a_freebusy_property_with_nothing_left_in_range_goes_entirely() {
+        let view = CalendarView {
+            limit_freebusy_set: Some(range("2026-02-01T00:00:00Z", "2026-02-02T00:00:00Z")),
+            ..Default::default()
+        };
+        let out = render(BUSY, &view);
+        // "BEGIN:VFREEBUSY" contains "FREEBUSY", so the property has to be
+        // looked for as a line of its own rather than as a substring.
+        assert!(!out.lines().any(|l| l.starts_with("FREEBUSY")), "{out}");
+        // The component itself stays -- 9.6.7 limits the periods, not the
+        // VFREEBUSY, and a client still needs the DTSTART/DTEND that say
+        // which window was reported on.
+        assert!(out.contains("BEGIN:VFREEBUSY"), "{out}");
+        assert!(out.contains("UID:fb"), "{out}");
+    }
+
+    #[test]
+    fn a_fully_in_range_freebusy_line_is_not_rewritten() {
+        // The rule the whole module runs on: if nothing had to change, the
+        // bytes that arrived are the bytes that go out.
+        let view = CalendarView {
+            limit_freebusy_set: Some(range("2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z")),
+            ..Default::default()
+        };
+        assert_eq!(render(BUSY, &view), BUSY);
+    }
+
+    #[test]
+    fn limit_freebusy_set_leaves_an_object_with_no_vfreebusy_alone() {
+        let view = CalendarView {
+            limit_freebusy_set: Some(range("2026-01-05T00:00:00Z", "2026-01-06T00:00:00Z")),
+            ..Default::default()
+        };
+        assert_eq!(render(SERIES, &view), SERIES);
+    }
+
+    #[test]
+    fn a_period_that_does_not_parse_is_kept_rather_than_dropped() {
+        // Deleting a client's data because this parser did not recognise it
+        // is much the worse of the two available mistakes.
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VFREEBUSY\r\nUID:fb\r\n\
+FREEBUSY:something-else-entirely\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n";
+        let view = CalendarView {
+            limit_freebusy_set: Some(range("2026-02-01T00:00:00Z", "2026-02-02T00:00:00Z")),
+            ..Default::default()
+        };
+        assert!(render(ics, &view).contains("FREEBUSY:something-else-entirely"));
+    }
+
+    #[test]
+    fn a_valarm_travels_with_the_instance_it_belongs_to() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\n\
+DTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\n\
+BEGIN:VALARM\r\nTRIGGER:-PT15M\r\nACTION:DISPLAY\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let view = CalendarView {
+            expand: Some(range("2026-01-05T00:00:00Z", "2026-01-07T00:00:00Z")),
+            ..Default::default()
+        };
+        let out = render(ics, &view);
+        assert_eq!(out.matches("BEGIN:VALARM").count(), 2, "{out}");
+    }
+
+    #[test]
+    fn lines_keep_their_place_relative_to_sub_components() {
+        // A line tree rather than a reprint of `Component`: that struct keeps
+        // properties and children in separate lists, so rebuilding from it
+        // would move this ORGANIZER after the VALARM.
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260105T090000Z\r\n\
+BEGIN:VALARM\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n\
+ORGANIZER:mailto:a@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let view = CalendarView {
+            comp: Some(CompSelect {
+                name: "VCALENDAR".into(),
+                allcomp: true,
+                allprop: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let out = render(ics, &view);
+        assert!(
+            out.find("END:VALARM").unwrap() < out.find("ORGANIZER").unwrap(),
+            "{out}"
+        );
     }
 }
