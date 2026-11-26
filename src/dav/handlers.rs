@@ -256,6 +256,28 @@ pub async fn propfind(
     ))
 }
 
+/// Stamp one REPORT's cost onto the request span and the histograms.
+///
+/// `considered` is how many objects this report had to take out of the store
+/// in order to answer; `returned` is how many ended up in the response. The
+/// distance between them is the measurement: a `calendar-query` whose
+/// time-range let the extent pre-filter run loads roughly what it returns,
+/// and one that fell through to `all_objects` loads the whole collection to
+/// return a handful. Both answer in a multistatus, with the same status code,
+/// in indistinguishable wall-clock time on a small calendar -- so without
+/// these two numbers there is nothing that tells the two apart until the
+/// collection is large enough for a user to complain.
+fn record_report(kind: &'static str, considered: usize, returned: usize) {
+    let span = tracing::Span::current();
+    span.record("dav.report", kind);
+    // `as i64` so these arrive as integers rather than as Debug-formatted
+    // strings. See the same cast, and the reason for i64 rather than u64, on
+    // the status code in `lib.rs`.
+    span.record("dav.objects_considered", considered as i64);
+    span.record("dav.objects_returned", returned as i64);
+    crate::metrics::report(kind, considered as u64, returned as u64);
+}
+
 pub async fn report(
     State(state): State<AppState>,
     req: Request<Body>,
@@ -363,6 +385,12 @@ pub async fn report(
                     None => responses.push(Response::gone(canonical)),
                 }
             }
+            // `wanted` is every href the client asked about, `found` is the
+            // ones that exist here. A multiget has no pre-filter, which is
+            // exactly why it is recorded: it is the control that says the
+            // gap on a calendar-query is the filter doing its job rather
+            // than an artefact of how these two numbers are counted.
+            record_report("calendar-multiget", wanted.len(), found.len());
         }
         // The one report that is not a multistatus: its answer is about the
         // collection's time rather than about any resource in it, so it comes
@@ -441,6 +469,12 @@ pub async fn report(
                 fill_object_full(&mut r, &requested, o, &view);
                 responses.push(r);
             }
+            // The one that matters. `objects` is what survived the extent
+            // pre-filter and was parsed; `responses` is what the filter
+            // actually matched. When the filter carries no time-range the
+            // first number is the entire collection and this is the only
+            // place that says so.
+            record_report("calendar-query", objects.len(), responses.len());
         }
         Some("sync-collection") => {
             // An absent or empty token means "I have nothing": the correct
@@ -527,6 +561,9 @@ pub async fn report(
                     None => responses.push(Response::gone(href)),
                 }
             }
+            // Considered is the change-log slice this token opened, which
+            // is what a client that has fallen far behind pays for.
+            record_report("sync-collection", changed.len(), responses.len());
             return Ok(xml_response(
                 StatusCode::MULTI_STATUS,
                 xml::multistatus_with_token(&responses, &props::sync_token(next_token)),
@@ -663,6 +700,10 @@ async fn home_sync(
         }
     }
 
+    // Same report, one level up, and recorded under the same name: a client
+    // syncing the home and a client syncing each calendar are asking the same
+    // question, and splitting them would need two panels to read one answer.
+    record_report("sync-collection", changed.len(), responses.len());
     Ok(xml_response(
         StatusCode::MULTI_STATUS,
         xml::multistatus_with_token(&responses, &props::sync_token(current)),

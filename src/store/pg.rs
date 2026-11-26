@@ -26,6 +26,7 @@ impl Store {
     /// Cheapest possible round trip, for the readiness probe. Acquiring the
     /// connection is the part that matters; the query is incidental.
     pub async fn ping(&self) -> Result<()> {
+        let _t = crate::metrics::DbTimer::new("ping");
         sqlx::query_scalar::<_, i32>("SELECT 1")
             .fetch_one(&self.pool)
             .await?;
@@ -51,6 +52,7 @@ impl Store {
     }
 
     pub async fn principal(&self, username: &str) -> Result<Option<Principal>> {
+        let _t = crate::metrics::DbTimer::new("principal");
         let row = sqlx::query(
             "SELECT id, username, display_name, password_hash FROM principal WHERE username = $1",
         )
@@ -71,6 +73,7 @@ impl Store {
         display_name: &str,
         password_hash: &str,
     ) -> Result<i64> {
+        let _t = crate::metrics::DbTimer::new("create_principal");
         let row = sqlx::query(
             "INSERT INTO principal (username, display_name, password_hash)
              VALUES ($1, $2, $3)
@@ -86,6 +89,7 @@ impl Store {
     }
 
     pub async fn calendars(&self, principal_id: i64) -> Result<Vec<Calendar>> {
+        let _t = crate::metrics::DbTimer::new("calendars");
         let rows = sqlx::query(
             "SELECT id, uri, display_name, description, color, order_hint, timezone, sync_seq
              FROM calendar WHERE principal_id = $1 ORDER BY order_hint, uri",
@@ -97,6 +101,7 @@ impl Store {
     }
 
     pub async fn calendar(&self, principal_id: i64, uri: &str) -> Result<Option<Calendar>> {
+        let _t = crate::metrics::DbTimer::new("calendar");
         let row = sqlx::query(
             "SELECT id, uri, display_name, description, color, order_hint, timezone, sync_seq
              FROM calendar WHERE principal_id = $1 AND uri = $2",
@@ -115,6 +120,7 @@ impl Store {
         display_name: &str,
         color: Option<&str>,
     ) -> Result<i64> {
+        let _t = crate::metrics::DbTimer::new("create_calendar");
         let row = sqlx::query(
             "INSERT INTO calendar (principal_id, uri, display_name, color)
              VALUES ($1, $2, $3, $4)
@@ -133,6 +139,7 @@ impl Store {
 
     /// Listing for PROPFIND Depth:1. No bodies -- see `ObjectMeta`.
     pub async fn object_metas(&self, calendar_id: i64) -> Result<Vec<ObjectMeta>> {
+        let _t = crate::metrics::DbTimer::new("object_metas");
         let rows = sqlx::query(
             "SELECT uri, etag, size, modified_at FROM calendar_object
              WHERE calendar_id = $1 ORDER BY uri",
@@ -152,6 +159,7 @@ impl Store {
     }
 
     pub async fn object(&self, calendar_id: i64, uri: &str) -> Result<Option<CalendarObject>> {
+        let _t = crate::metrics::DbTimer::new("object");
         let row = sqlx::query(
             "SELECT uri, uid, ics, etag, size, component, first_start, last_end, modified_at
              FROM calendar_object WHERE calendar_id = $1 AND uri = $2",
@@ -177,6 +185,7 @@ impl Store {
         uid: &str,
         excluding_uri: &str,
     ) -> Result<Option<String>> {
+        let _t = crate::metrics::DbTimer::new("object_with_uid");
         let row = sqlx::query_scalar::<_, String>(
             "SELECT uri FROM calendar_object
              WHERE calendar_id = $1 AND uid = $2 AND uri <> $3 LIMIT 1",
@@ -194,6 +203,7 @@ impl Store {
         calendar_id: i64,
         uris: &[String],
     ) -> Result<Vec<CalendarObject>> {
+        let _t = crate::metrics::DbTimer::new("objects_by_uri");
         if uris.is_empty() {
             return Ok(vec![]);
         }
@@ -285,6 +295,7 @@ impl Store {
         uid: &str,
         ics: &str,
     ) -> Result<String> {
+        let _t = crate::metrics::DbTimer::new("put_object");
         let mut tx = self.pool.begin().await?;
         let etag = self
             .write_object(&mut tx, calendar_id, uri, uid, ics)
@@ -378,6 +389,7 @@ impl Store {
 
     /// The calendar home's own sync counter.
     pub async fn home_sync_seq(&self, principal_id: i64) -> Result<i64> {
+        let _t = crate::metrics::DbTimer::new("home_sync_seq");
         Ok(
             sqlx::query_scalar::<_, i64>("SELECT sync_seq FROM principal WHERE id = $1")
                 .bind(principal_id)
@@ -393,6 +405,7 @@ impl Store {
         principal_id: i64,
         since: i64,
     ) -> Result<(Vec<(String, String, i16)>, Option<i64>)> {
+        let _t = crate::metrics::DbTimer::new("home_changes_since");
         let rows = sqlx::query(
             "SELECT DISTINCT ON (c.uri, ch.uri)
                c.uri AS cal_uri, ch.uri AS uri, ch.operation, ch.home_seq
@@ -433,6 +446,7 @@ impl Store {
         calendar_id: i64,
         since: i64,
     ) -> Result<(Vec<(String, i16)>, Option<i64>)> {
+        let _t = crate::metrics::DbTimer::new("changes_since");
         let rows = sqlx::query(
             "SELECT DISTINCT ON (uri) uri, operation, sync_seq
              FROM calendar_change
@@ -465,6 +479,7 @@ impl Store {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<Vec<CalendarObject>> {
+        let _t = crate::metrics::DbTimer::new("objects_overlapping");
         let rows = sqlx::query(
             "SELECT uri, uid, ics, etag, size, component, first_start, last_end, modified_at
              FROM calendar_object
@@ -485,6 +500,7 @@ impl Store {
     /// Every object with its body. Used by calendar-query, which has to look
     /// inside each one to evaluate the filter.
     pub async fn all_objects(&self, calendar_id: i64) -> Result<Vec<CalendarObject>> {
+        let _t = crate::metrics::DbTimer::new("all_objects");
         let rows = sqlx::query(
             "SELECT uri, uid, ics, etag, size, component, first_start, last_end, modified_at
              FROM calendar_object WHERE calendar_id = $1 ORDER BY uri",
@@ -503,6 +519,7 @@ impl Store {
         description: Option<&str>,
         order_hint: Option<i32>,
     ) -> Result<()> {
+        let _t = crate::metrics::DbTimer::new("set_calendar_props");
         sqlx::query(
             "UPDATE calendar SET
                display_name = COALESCE($2, display_name),
@@ -548,6 +565,7 @@ impl Store {
         to_calendar_id: i64,
         to_uri: &str,
     ) -> Result<Option<bool>> {
+        let _t = crate::metrics::DbTimer::new("move_object");
         let mut tx = self.pool.begin().await?;
 
         // FOR UPDATE: this row is read here and deleted below, and without the
@@ -675,6 +693,7 @@ impl Store {
     }
 
     pub async fn delete_object(&self, calendar_id: i64, uri: &str) -> Result<bool> {
+        let _t = crate::metrics::DbTimer::new("delete_object");
         let mut tx = self.pool.begin().await?;
         let removed =
             sqlx::query("DELETE FROM calendar_object WHERE calendar_id = $1 AND uri = $2")

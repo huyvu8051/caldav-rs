@@ -22,7 +22,15 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap) -> Option<Princ
     let (user, password) = pair.split_once(':')?;
 
     let principal = state.store.principal(user).await.ok()??;
-    verify(password, &principal.password_hash).then_some(principal)
+    // Timed here rather than inside `verify`, because the principal lookup
+    // above is deliberately outside the measurement. This instrument exists
+    // to say what argon2 alone costs on every single request; a database
+    // round trip folded into it would answer a different question and hide
+    // the constant that makes the floor a floor.
+    let started = std::time::Instant::now();
+    let matched = verify(password, &principal.password_hash);
+    crate::metrics::auth_verify(started.elapsed().as_secs_f64(), matched);
+    matched.then_some(principal)
 }
 
 /// Argon2id against a PHC string. The work factor lives in the stored hash,
