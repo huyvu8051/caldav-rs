@@ -167,7 +167,8 @@ pub fn fill_calendar(res: &mut Response, requested: &[PropName], user: &str, cal
             (NS_DAV, "supported-report-set") => Some(PropValue::Raw(
                 "<D:supported-report><D:report><C:calendar-query/></D:report></D:supported-report>\
                  <D:supported-report><D:report><C:calendar-multiget/></D:report></D:supported-report>\
-                 <D:supported-report><D:report><D:sync-collection/></D:report></D:supported-report>"
+                 <D:supported-report><D:report><D:sync-collection/></D:report></D:supported-report>\
+                 <D:supported-report><D:report><C:free-busy-query/></D:report></D:supported-report>"
                     .into(),
             )),
             (NS_CALDAV, "max-resource-size") => Some(PropValue::Text("10485760".into())),
