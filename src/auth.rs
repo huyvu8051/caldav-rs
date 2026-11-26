@@ -20,18 +20,48 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap) -> Option<Princ
     verify(password, &principal.password_hash).then_some(principal)
 }
 
-/// Placeholder until the password-hash crate is wired in. Kept behind a
-/// function so the call sites never grow a direct comparison, and so the
-/// swap is one edit.
+/// Argon2id against a PHC string. The work factor lives in the stored hash,
+/// so raising it later applies to new passwords without a migration and old
+/// ones keep verifying.
 fn verify(password: &str, stored: &str) -> bool {
-    // Constant-time compare of the plain value. This is NOT a password hash
-    // and must be replaced with argon2 before anything real is stored.
-    use sha2::{Digest, Sha256};
-    let a = Sha256::digest(password.as_bytes());
-    let b = Sha256::digest(stored.as_bytes());
-    a == b
+    use argon2::Argon2;
+    use password_hash::{PasswordHash, PasswordVerifier};
+    let Ok(parsed) = PasswordHash::new(stored) else {
+        // Not a PHC string: a row written before hashing existed, or
+        // corrupted. Refused rather than compared -- falling back to a plain
+        // comparison is how a "temporary" plaintext path becomes permanent.
+        return false;
+    };
+    Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok()
 }
 
 pub fn hash_password(password: &str) -> String {
-    password.to_string()
+    use argon2::Argon2;
+    use password_hash::{PasswordHasher, SaltString};
+    let salt = SaltString::generate(&mut rand_core::OsRng);
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .expect("argon2 hashing cannot fail for a valid salt")
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_password_verifies_against_its_own_hash_and_nothing_else() {
+        let hash = hash_password("hunter2");
+        assert!(verify("hunter2", &hash));
+        assert!(!verify("hunter3", &hash));
+        // Two hashes of the same password differ: the salt is doing its job.
+        assert_ne!(hash, hash_password("hunter2"));
+    }
+
+    #[test]
+    fn a_plaintext_row_is_refused_rather_than_compared() {
+        // The alternative is a fallback that quietly accepts plaintext
+        // forever.
+        assert!(!verify("hunter2", "hunter2"));
+    }
 }

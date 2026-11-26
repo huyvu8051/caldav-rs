@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod dav;
+pub mod ical;
 pub mod store;
 
 use axum::body::Body;
@@ -55,6 +56,10 @@ async fn dispatch(state: State<AppState>, req: Request<Body>) -> Response {
         "PROPFIND" => settle(dav::handlers::propfind(state, req).await),
         "REPORT" => settle(dav::handlers::report(state, req).await),
         "GET" | "HEAD" => settle(dav::handlers::get(state, req).await),
+        "PUT" => settle(dav::handlers::put(state, req).await),
+        "DELETE" => settle(dav::handlers::delete(state, req).await),
+        "PROPPATCH" => settle(dav::handlers::proppatch(state, req).await),
+        "MKCALENDAR" | "MKCOL" => settle(dav::handlers::mkcalendar(state, req).await),
         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
     }
 }

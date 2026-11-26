@@ -2,7 +2,7 @@
 
 A CalDAV server. Postgres-backed, Rust, MIT/Apache-2.0.
 
-Early: discovery and read work end to end. Writing does not yet.
+Discovery, read, write, filtering and incremental sync all work. 70 tests.
 
 ```bash
 # Postgres on 55432 (any instance will do)
@@ -85,16 +85,37 @@ tests deleted each other's rows: 11 of 13 failed and the two that passed were
 simply the two that got there first. Running them serially would have hidden
 that rather than fixed it.
 
-## Not done yet
+## What works
 
-- `PUT` / `DELETE` — the store supports both, the handlers do not
-- `calendar-query` ignores its filter and returns everything. A superset is
-  correct but wasteful; narrowing it needs `time-range` over recurring events,
-  which means RRULE expansion (`rrule` crate, not by hand)
-- `sync-collection` — the schema is ready, the report is not
-- `MKCALENDAR`, `PROPPATCH`
-- Passwords are compared, not hashed. `auth::verify` is a placeholder and is
-  marked as one; argon2 before anything real is stored.
+| | |
+|---|---|
+| `OPTIONS` | advertises `DAV: 1, 3, calendar-access` |
+| `PROPFIND` | Depth 0/1 on root, principal, home, calendar, object |
+| `REPORT` | `calendar-query`, `calendar-multiget`, `sync-collection` |
+| `GET` / `PUT` / `DELETE` | with `If-Match` and `If-None-Match` |
+| `MKCALENDAR` / `PROPPATCH` | display name, colour, description, order |
+| Auth | HTTP Basic over argon2id |
+
+`calendar-query` evaluates its filter for real: `comp-filter`, `prop-filter`,
+`text-match` with `negate-condition`, `is-not-defined`, and `time-range`
+including recurrence. Recurrence expansion is the `rrule` crate's — RRULE is
+the most error-prone part of RFC 5545 and writing it by hand is a guaranteed
+source of wrong answers.
+
+`time-range` is half-open, per RFC 4791 9.9. Using `<=` instead is how a
+"today" view grows yesterday's last meeting.
+
+## Still missing
+
+- CardDAV, ACL, LOCK, scheduling (RFC 6638), sharing, free-busy
+- `calendar-query` opens every object to evaluate its filter. The stored
+  `first_start`/`last_end` could skip the obvious misses, but a recurring
+  event's row cannot answer for its occurrences, so correctness came first
+  and that optimisation waits for a measurement saying it is needed.
+- Timezones: `DTSTART;TZID=…` is read as if UTC. Wrong by at most the offset,
+  and only used to *index*, never as a value shown to anyone — but a
+  `time-range` straddling midnight in a far-off zone can misplace an event by
+  a day. VTIMEZONE parsing is the fix.
 
 ## Licence and provenance
 

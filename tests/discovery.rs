@@ -9,83 +9,12 @@
 //! Needs Postgres:
 //!   DATABASE_URL=postgres://postgres:bench@127.0.0.1:55432/caldav cargo test
 
-use caldav_rs::store::pg::Store;
-use caldav_rs::AppState;
-use tower::ServiceExt;
+mod common;
+use common::*;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-
-async fn app() -> axum::Router {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://postgres:bench@127.0.0.1:55432/caldav".into());
-
-    // One Postgres schema per test, chosen here and pinned on every pooled
-    // connection. The first version dropped and recreated the shared tables
-    // instead, so tests running in parallel deleted each other's rows: 11 of
-    // 13 failed, and the two that passed were simply the two that got there
-    // first. Serialising would have hidden it rather than fixed it.
-    let schema = format!("t{}", uuid::Uuid::new_v4().simple());
-    let admin = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&url)
-        .await
-        .expect("Postgres must be running -- see the README");
-    sqlx::raw_sql(&format!("CREATE SCHEMA {schema}")).execute(&admin).await.unwrap();
-    admin.close().await;
-
-    // search_path through the connection string rather than `after_connect`:
-    // the callback form runs into sqlx's "Executor is not general enough"
-    // lifetime error, and this needs no closure at all.
-    let sep = if url.contains('?') { '&' } else { '?' };
-    let scoped = format!("{url}{sep}options=-c%20search_path%3D{schema}");
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(4)
-        .connect(&scoped)
-        .await
-        .unwrap();
-
-    let store = Store::new(pool);
-    store.migrate().await.unwrap();
-
-    let pid = store.create_principal("alice", "Alice", "hunter2").await.unwrap();
-    let cid = store.create_calendar(pid, "work", "Work", Some("#0066cc")).await.unwrap();
-    store
-        .put_object(cid, "ev1.ics", "ev1", ICS_EVENT, None, None)
-        .await
-        .unwrap();
-    store.create_calendar(pid, "personal", "Personal", None).await.unwrap();
-
-    caldav_rs::router(AppState { store })
-}
-
-const ICS_EVENT: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:ev1\r\n\
-DTSTAMP:20260101T000000Z\r\nDTSTART:20261125T090000Z\r\nDTEND:20261125T100000Z\r\n\
-SUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-
-/// `alice:hunter2`
-const AUTH: &str = "Basic YWxpY2U6aHVudGVyMg==";
-
-async fn send(
-    app: &axum::Router,
-    method: &str,
-    path: &str,
-    depth: &str,
-    body: &str,
-) -> (StatusCode, String) {
-    let req = Request::builder()
-        .method(method)
-        .uri(path)
-        .header("authorization", AUTH)
-        .header("depth", depth)
-        .header("content-type", "application/xml")
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    let res = app.clone().oneshot(req).await.unwrap();
-    let status = res.status();
-    let bytes = axum::body::to_bytes(res.into_body(), 8 << 20).await.unwrap();
-    (status, String::from_utf8_lossy(&bytes).into_owned())
-}
+use tower::ServiceExt;
 
 #[tokio::test]
 async fn options_advertises_calendar_access() {

@@ -30,7 +30,8 @@ use crate::AppState;
 /// Advertised on every response to OPTIONS. `calendar-access` is what makes a
 /// client try CalDAV at all; without it they treat the server as plain WebDAV.
 pub const DAV_HEADER: &str = "1, 3, calendar-access";
-pub const ALLOW: &str = "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, REPORT";
+pub const ALLOW: &str =
+    "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, REPORT, MKCALENDAR";
 
 pub async fn options() -> HttpResponse {
     HttpResponse::builder()
@@ -247,33 +248,87 @@ pub async fn report(
             }
         }
         Some("calendar-query") => {
-            // No filter evaluation yet: everything is returned. That is a
-            // superset of any filter, so clients stay correct while being
-            // handed more than they asked for. Narrowing is the next step,
-            // and the one that needs RRULE expansion to be right.
             let requested = match xml::parse_propfind(&text) {
                 Ok(PropfindBody::Prop(p)) => p,
                 _ => vec![PropName::dav("getetag")],
             };
-            let metas = state.store.object_metas(cal.id).await.map_err(internal)?;
-            let wants_data = requested.iter().any(|p| p.local == "calendar-data");
-            let full = if wants_data {
-                let uris: Vec<String> = metas.iter().map(|m| m.uri.clone()).collect();
-                state.store.objects_by_uri(cal.id, &uris).await.map_err(internal)?
-            } else {
-                vec![]
-            };
-            for m in &metas {
+            // Every object has to be opened to evaluate the filter, because
+            // the conditions reach inside the iCalendar. The denormalised
+            // bounds on the row could pre-filter the obvious misses, but a
+            // recurring event's row cannot answer for its occurrences, so
+            // correctness comes first and that optimisation waits for a
+            // measurement that says it is needed.
+            let objects = state.store.all_objects(cal.id).await.map_err(internal)?;
+            let filter = super::filter::parse(&text);
+            for o in &objects {
+                if let Some(f) = &filter {
+                    let parsed = crate::ical::parse(&o.ics);
+                    if !super::filter::matches(f, &o.ics, parsed.as_ref()) {
+                        continue;
+                    }
+                }
                 let href =
-                    Resource::Object { user: u.clone(), cal: cal_uri.clone(), uri: m.uri.clone() }
+                    Resource::Object { user: u.clone(), cal: cal_uri.clone(), uri: o.uri.clone() }
                         .href();
                 let mut r = Response::new(href);
-                match full.iter().find(|o| o.uri == m.uri) {
-                    Some(o) => fill_object_full(&mut r, &requested, o),
-                    None => props::fill_object_meta(&mut r, &requested, m),
-                }
+                fill_object_full(&mut r, &requested, o);
                 responses.push(r);
             }
+        }
+        Some("sync-collection") => {
+            // The client sends back the token it last saw. An absent or
+            // unreadable token means "I have nothing", and the correct answer
+            // is the full collection rather than an error -- that is how a
+            // client recovers after its state is lost.
+            let since = xml::parse_sync_token_request(&text)
+                .and_then(|t| props::parse_sync_token(&t))
+                .unwrap_or(0);
+            let requested = match xml::parse_propfind(&text) {
+                Ok(PropfindBody::Prop(p)) => p,
+                _ => vec![PropName::dav("getetag")],
+            };
+            let wants_data = requested.iter().any(|p| p.local == "calendar-data");
+
+            let changed = state.store.changes_since(cal.id, since).await.map_err(internal)?;
+            let live_uris: Vec<String> =
+                changed.iter().filter(|(_, op)| *op != 3).map(|(u, _)| u.clone()).collect();
+            let live = state.store.objects_by_uri(cal.id, &live_uris).await.map_err(internal)?;
+
+            for (uri, op) in &changed {
+                let href =
+                    Resource::Object { user: u.clone(), cal: cal_uri.clone(), uri: uri.clone() }
+                        .href();
+                // Deleted objects are reported as a bare 404 response with no
+                // propstat. This is the only thing that tells a client to drop
+                // its copy, and it is why the change log is append-only.
+                if *op == 3 {
+                    responses.push(Response::gone(href));
+                    continue;
+                }
+                match live.iter().find(|o| &o.uri == uri) {
+                    Some(o) => {
+                        let mut r = Response::new(href);
+                        if wants_data {
+                            fill_object_full(&mut r, &requested, o);
+                        } else {
+                            let meta = crate::store::ObjectMeta {
+                                uri: o.uri.clone(),
+                                etag: o.etag.clone(),
+                                size: o.size,
+                                modified_at: o.modified_at,
+                            };
+                            props::fill_object_meta(&mut r, &requested, &meta);
+                        }
+                        responses.push(r);
+                    }
+                    // Changed and then removed between the two queries.
+                    None => responses.push(Response::gone(href)),
+                }
+            }
+            return Ok(xml_response(
+                StatusCode::MULTI_STATUS,
+                xml::multistatus_with_token(&responses, &props::sync_token(cal.sync_seq)),
+            ));
         }
         _ => return Err(StatusCode::BAD_REQUEST.into_response()),
     }
@@ -389,4 +444,251 @@ mod tests {
         h.insert("depth", "infinity".parse().unwrap());
         assert_eq!(depth(&h), 1);
     }
+}
+
+
+/// `PUT` an object.
+///
+/// Two preconditions carry the whole of CalDAV's conflict story:
+///   * `If-None-Match: *` -- create only. A second client racing to create the
+///     same href gets 412 instead of silently overwriting.
+///   * `If-Match: "etag"` -- update only if unchanged. Without it, the classic
+///     lost update: two clients both read version 1, both write, and the
+///     slower one wins having never seen the other's change.
+pub async fn put(
+    State(state): State<AppState>,
+    req: Request<Body>,
+) -> Result<HttpResponse, HttpResponse> {
+    let (parts, body) = req.into_parts();
+    let user = match auth::authenticate(&state, &parts.headers).await {
+        Some(u) => u,
+        None => return Err(unauthorized()),
+    };
+    let resource =
+        Resource::parse(parts.uri.path()).ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    if !props::may_access(&resource, &user.username) {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
+    let Resource::Object { cal, uri, .. } = resource else {
+        return Err(StatusCode::METHOD_NOT_ALLOWED.into_response());
+    };
+    let c = state
+        .store
+        .calendar(user.id, &cal)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+
+    let raw = axum::body::to_bytes(body, 10 << 20)
+        .await
+        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE.into_response())?;
+    let ics = String::from_utf8(raw.to_vec())
+        .map_err(|_| precondition(StatusCode::BAD_REQUEST, "valid-calendar-data"))?;
+
+    // Rejected here rather than stored and puzzled over later: an object with
+    // no parsable component has no UID to key on and no bounds to index.
+    let parsed = crate::ical::parse(&ics)
+        .ok_or_else(|| precondition(StatusCode::BAD_REQUEST, "valid-calendar-object-resource"))?;
+
+    let existing = state.store.object(c.id, &uri).await.map_err(internal)?;
+    if let Err(r) = check_preconditions(&parts.headers, existing.as_ref().map(|o| o.etag.as_str()))
+    {
+        return Err(r);
+    }
+
+    let etag = state
+        .store
+        .put_object(c.id, &uri, &parsed.uid, &ics, parsed.start, parsed.end)
+        .await
+        .map_err(internal)?;
+
+    Ok(HttpResponse::builder()
+        .status(if existing.is_some() { StatusCode::NO_CONTENT } else { StatusCode::CREATED })
+        .header(header::ETAG, etag)
+        .body(Body::empty())
+        .unwrap())
+}
+
+pub async fn delete(
+    State(state): State<AppState>,
+    req: Request<Body>,
+) -> Result<HttpResponse, HttpResponse> {
+    let user = match auth::authenticate(&state, req.headers()).await {
+        Some(u) => u,
+        None => return Err(unauthorized()),
+    };
+    let resource =
+        Resource::parse(req.uri().path()).ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    if !props::may_access(&resource, &user.username) {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
+    let Resource::Object { cal, uri, .. } = resource else {
+        return Err(StatusCode::METHOD_NOT_ALLOWED.into_response());
+    };
+    let c = state
+        .store
+        .calendar(user.id, &cal)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+
+    let existing = state.store.object(c.id, &uri).await.map_err(internal)?;
+    let Some(existing) = existing else {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    };
+    // A conditional delete matters as much as a conditional write: deleting
+    // an event someone else just rescheduled destroys their change.
+    if let Err(r) = check_preconditions(req.headers(), Some(&existing.etag)) {
+        return Err(r);
+    }
+    state.store.delete_object(c.id, &uri).await.map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn check_preconditions(headers: &HeaderMap, current: Option<&str>) -> Result<(), HttpResponse> {
+    if let Some(inm) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
+        if inm.trim() == "*" && current.is_some() {
+            return Err(StatusCode::PRECONDITION_FAILED.into_response());
+        }
+    }
+    if let Some(im) = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()) {
+        let want = im.trim();
+        match current {
+            None => return Err(StatusCode::PRECONDITION_FAILED.into_response()),
+            Some(have) if want != "*" && !want.split(',').any(|t| t.trim() == have) => {
+                return Err(StatusCode::PRECONDITION_FAILED.into_response())
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// CalDAV errors carry a machine-readable condition element, and clients do
+/// read it -- a bare 400 tells them only that something was wrong.
+fn precondition(status: StatusCode, condition: &str) -> HttpResponse {
+    let body = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><D:error xmlns:D="DAV:" xmlns:C="{}"><C:{}/></D:error>"#,
+        xml::NS_CALDAV, condition
+    );
+    HttpResponse::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+/// `MKCALENDAR` (RFC 4791 5.3.1).
+pub async fn mkcalendar(
+    State(state): State<AppState>,
+    req: Request<Body>,
+) -> Result<HttpResponse, HttpResponse> {
+    let (parts, body) = req.into_parts();
+    let user = match auth::authenticate(&state, &parts.headers).await {
+        Some(u) => u,
+        None => return Err(unauthorized()),
+    };
+    let resource =
+        Resource::parse(parts.uri.path()).ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    if !props::may_access(&resource, &user.username) {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
+    let Resource::Calendar { cal, .. } = resource else {
+        return Err(StatusCode::METHOD_NOT_ALLOWED.into_response());
+    };
+    if state.store.calendar(user.id, &cal).await.map_err(internal)?.is_some() {
+        // RFC 4918 5.1: MKCOL on an existing resource is 405, not a silent
+        // overwrite of someone's calendar.
+        return Err(StatusCode::METHOD_NOT_ALLOWED.into_response());
+    }
+
+    let raw = axum::body::to_bytes(body, 1 << 20).await.unwrap_or_default();
+    let text = String::from_utf8_lossy(&raw);
+    let set = xml::parse_proppatch(&text).unwrap_or_default();
+    let name = set
+        .iter()
+        .find(|(p, _)| p.local == "displayname")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_else(|| cal.clone());
+    let color = set.iter().find(|(p, _)| p.local == "calendar-color").map(|(_, v)| v.clone());
+
+    state
+        .store
+        .create_calendar(user.id, &cal, &name, color.as_deref())
+        .await
+        .map_err(internal)?;
+    Ok(StatusCode::CREATED.into_response())
+}
+
+/// `PROPPATCH`. Only the properties this server can actually store are
+/// accepted; the rest get 403 inside the multistatus, which is what tells a
+/// client to stop trying rather than to retry forever.
+pub async fn proppatch(
+    State(state): State<AppState>,
+    req: Request<Body>,
+) -> Result<HttpResponse, HttpResponse> {
+    let (parts, body) = req.into_parts();
+    let user = match auth::authenticate(&state, &parts.headers).await {
+        Some(u) => u,
+        None => return Err(unauthorized()),
+    };
+    let resource =
+        Resource::parse(parts.uri.path()).ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    if !props::may_access(&resource, &user.username) {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
+    let Resource::Calendar { cal, .. } = &resource else {
+        return Err(StatusCode::METHOD_NOT_ALLOWED.into_response());
+    };
+    let c = state
+        .store
+        .calendar(user.id, cal)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+
+    let raw = axum::body::to_bytes(body, 1 << 20)
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
+    let text = String::from_utf8_lossy(&raw);
+    let set = xml::parse_proppatch(&text).map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
+
+    let mut accepted = Vec::new();
+    let mut refused = Vec::new();
+    let (mut name, mut color, mut desc, mut order) = (None, None, None, None);
+    for (prop, value) in &set {
+        match (prop.ns.as_str(), prop.local.as_str()) {
+            (xml::NS_DAV, "displayname") => {
+                name = Some(value.clone());
+                accepted.push(prop.clone());
+            }
+            (xml::NS_ICAL, "calendar-color") => {
+                color = Some(value.clone());
+                accepted.push(prop.clone());
+            }
+            (xml::NS_CALDAV, "calendar-description") => {
+                desc = Some(value.clone());
+                accepted.push(prop.clone());
+            }
+            (xml::NS_ICAL, "calendar-order") => {
+                order = value.parse::<i32>().ok();
+                accepted.push(prop.clone());
+            }
+            _ => refused.push(prop.clone()),
+        }
+    }
+    state
+        .store
+        .set_calendar_props(c.id, name.as_deref(), color.as_deref(), desc.as_deref(), order)
+        .await
+        .map_err(internal)?;
+
+    let mut r = Response::new(resource.href());
+    for p in accepted {
+        r.set(p, xml::PropValue::Empty);
+    }
+    for p in refused {
+        r.forbidden(p);
+    }
+    Ok(xml_response(StatusCode::MULTI_STATUS, xml::multistatus(&[r])))
 }

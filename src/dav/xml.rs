@@ -174,6 +174,86 @@ fn local_of(raw: &[u8]) -> &str {
     s.rsplit(':').next().unwrap_or(s)
 }
 
+/// `<propertyupdate><set><prop>…` -- the properties a PROPPATCH is setting,
+/// with their text values. `<remove>` is parsed as setting the empty string,
+/// which is how every property this server stores behaves when cleared.
+pub fn parse_proppatch(body: &str) -> Result<Vec<(PropName, String)>, XmlError> {
+    let mut reader = Reader::from_str(body);
+    reader.config_mut().trim_text(true);
+
+    let mut out: Vec<(PropName, String)> = Vec::new();
+    let mut in_prop = false;
+    let mut current: Option<PropName> = None;
+    let mut text = String::new();
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let (ns, local) = split_qname(e.name().as_ref(), &reader, &e)?;
+                match local.as_str() {
+                    "prop" => in_prop = true,
+                    "set" | "remove" | "propertyupdate" | "mkcalendar" => {}
+                    _ if in_prop => {
+                        current = Some(PropName { ns, local });
+                        text.clear();
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let (ns, local) = split_qname(e.name().as_ref(), &reader, &e)?;
+                if in_prop && !matches!(local.as_str(), "prop" | "set" | "remove") {
+                    out.push((PropName { ns, local }, String::new()));
+                }
+            }
+            Ok(Event::Text(t)) if current.is_some() => {
+                text.push_str(&t.unescape().map_err(|e| XmlError::Parse(e.to_string()))?);
+            }
+            Ok(Event::End(e)) => {
+                let name = e.name();
+                let local = local_of(name.as_ref()).to_string();
+                if local == "prop" {
+                    in_prop = false;
+                } else if let Some(p) = current.take() {
+                    if p.local == local {
+                        out.push((p, std::mem::take(&mut text)));
+                    } else {
+                        current = Some(p);
+                    }
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(XmlError::Parse(e.to_string())),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// The `<sync-token>` a sync-collection report carries. Empty or absent means
+/// an initial sync.
+pub fn parse_sync_token_request(body: &str) -> Option<String> {
+    let mut reader = Reader::from_str(body);
+    reader.config_mut().trim_text(true);
+    let mut in_token = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                if local_of(e.name().as_ref()) == "sync-token" {
+                    in_token = true;
+                }
+            }
+            Ok(Event::Text(t)) if in_token => {
+                return t.unescape().ok().map(|c| c.into_owned()).filter(|s| !s.is_empty());
+            }
+            Ok(Event::End(_)) => in_token = false,
+            Ok(Event::Eof) => return None,
+            Err(_) => return None,
+            _ => {}
+        }
+    }
+}
+
 /// A property's value, as the XML that goes inside its element.
 #[derive(Debug, Clone)]
 pub enum PropValue {
@@ -191,6 +271,9 @@ pub struct Response {
     pub href: String,
     pub found: Vec<(PropName, PropValue)>,
     pub missing: Vec<PropName>,
+    /// Properties this server will not store. 403 rather than 404: the
+    /// difference tells a client to stop asking instead of to retry.
+    pub refused: Vec<PropName>,
     /// Set instead of propstat when the whole resource is gone -- what
     /// sync-collection reports for a deleted object.
     pub status: Option<&'static str>,
@@ -198,15 +281,19 @@ pub struct Response {
 
 impl Response {
     pub fn new(href: impl Into<String>) -> Self {
-        Self { href: href.into(), found: vec![], missing: vec![], status: None }
+        Self { href: href.into(), found: vec![], missing: vec![], refused: vec![], status: None }
     }
     pub fn gone(href: impl Into<String>) -> Self {
         Self {
             href: href.into(),
             found: vec![],
             missing: vec![],
+            refused: vec![],
             status: Some("HTTP/1.1 404 Not Found"),
         }
+    }
+    pub fn forbidden(&mut self, name: PropName) {
+        self.refused.push(name);
     }
     pub fn set(&mut self, name: PropName, value: PropValue) {
         self.found.push((name, value));
@@ -250,11 +337,27 @@ pub fn multistatus(responses: &[Response]) -> String {
                 }
                 out.push_str("</D:prop><D:status>HTTP/1.1 404 Not Found</D:status></D:propstat>");
             }
+            if !r.refused.is_empty() {
+                out.push_str("<D:propstat><D:prop>");
+                for name in &r.refused {
+                    out.push_str(&format!("<{}/>", name.qname()));
+                }
+                out.push_str("</D:prop><D:status>HTTP/1.1 403 Forbidden</D:status></D:propstat>");
+            }
         }
         out.push_str("</D:response>");
     }
     out.push_str("</D:multistatus>");
     out
+}
+
+/// A multistatus carrying the new `<D:sync-token>`, which a sync-collection
+/// reply must end with. Without it the client has no token for next time and
+/// resyncs from scratch on every poll.
+pub fn multistatus_with_token(responses: &[Response], token: &str) -> String {
+    let body = multistatus(responses);
+    let tail = format!("<D:sync-token>{}</D:sync-token></D:multistatus>", escape(token));
+    body.replace("</D:multistatus>", &tail)
 }
 
 fn write_prop(out: &mut String, name: &PropName, value: &PropValue) {
@@ -377,6 +480,30 @@ mod tests {
         let xml = multistatus(&[r]);
         assert!(xml.contains("A &amp; B &lt;x&gt;"));
         assert!(xml.contains("<D:resourcetype><D:collection/><C:calendar/></D:resourcetype>"));
+    }
+
+    #[test]
+    fn reads_a_proppatch() {
+        let xml = r#"<d:propertyupdate xmlns:d="DAV:" xmlns:ca="http://apple.com/ns/ical/">
+          <d:set><d:prop>
+            <d:displayname>Work</d:displayname>
+            <ca:calendar-color>#0066cc</ca:calendar-color>
+          </d:prop></d:set></d:propertyupdate>"#;
+        let set = parse_proppatch(xml).unwrap();
+        assert_eq!(set.len(), 2, "{set:?}");
+        assert_eq!(set[0], (PropName::dav("displayname"), "Work".to_string()));
+        assert_eq!(set[1].0, PropName::new(NS_ICAL, "calendar-color"));
+        assert_eq!(set[1].1, "#0066cc");
+    }
+
+    #[test]
+    fn a_refused_property_is_403_not_404() {
+        // 404 says "not here"; 403 says "never will be". A client that reads
+        // 404 may keep trying.
+        let mut r = Response::new("/c/");
+        r.forbidden(PropName::dav("getetag"));
+        let xml = multistatus(&[r]);
+        assert!(xml.contains("HTTP/1.1 403 Forbidden"), "{xml}");
     }
 
     #[test]

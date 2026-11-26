@@ -227,6 +227,66 @@ impl Store {
         Ok(etag)
     }
 
+    /// Changes since `since`, newest state per uri. RFC 6578 wants one entry
+    /// per resource even if it changed five times, so the log is collapsed
+    /// here rather than replayed.
+    pub async fn changes_since(
+        &self,
+        calendar_id: i64,
+        since: i64,
+    ) -> Result<Vec<(String, i16)>> {
+        let rows = sqlx::query(
+            "SELECT DISTINCT ON (uri) uri, operation
+             FROM calendar_change
+             WHERE calendar_id = $1 AND sync_seq > $2
+             ORDER BY uri, sync_seq DESC",
+        )
+        .bind(calendar_id)
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|r| (r.get("uri"), r.get("operation"))).collect())
+    }
+
+    /// Every object with its body. Used by calendar-query, which has to look
+    /// inside each one to evaluate the filter.
+    pub async fn all_objects(&self, calendar_id: i64) -> Result<Vec<CalendarObject>> {
+        let rows = sqlx::query(
+            "SELECT uri, uid, ics, etag, size, component, first_start, last_end, modified_at
+             FROM calendar_object WHERE calendar_id = $1 ORDER BY uri",
+        )
+        .bind(calendar_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(row_to_object).collect())
+    }
+
+    pub async fn set_calendar_props(
+        &self,
+        calendar_id: i64,
+        display_name: Option<&str>,
+        color: Option<&str>,
+        description: Option<&str>,
+        order_hint: Option<i32>,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE calendar SET
+               display_name = COALESCE($2, display_name),
+               color        = COALESCE($3, color),
+               description  = COALESCE($4, description),
+               order_hint   = COALESCE($5, order_hint)
+             WHERE id = $1",
+        )
+        .bind(calendar_id)
+        .bind(display_name)
+        .bind(color)
+        .bind(description)
+        .bind(order_hint)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn delete_object(&self, calendar_id: i64, uri: &str) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
         let removed = sqlx::query("DELETE FROM calendar_object WHERE calendar_id = $1 AND uri = $2")
