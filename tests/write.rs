@@ -270,7 +270,7 @@ RRULE:FREQ=WEEKLY;BYDAY=MO\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n
 async fn a_put_is_immediately_readable_by_get() {
     let app = app().await;
     put(&app, "/calendars/alice/work/rt.ics", ics("rt", "Round trip"), &[]).await;
-    let res = app
+    let res = app.clone()
         .oneshot(
             Request::builder()
                 .method("GET")

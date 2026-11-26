@@ -5,11 +5,19 @@ A CalDAV server. Postgres-backed, Rust, MIT/Apache-2.0.
 Discovery, read, write, filtering and incremental sync all work. 70 tests.
 
 ```bash
-# Postgres on 55432 (any instance will do)
 createdb caldav
-DATABASE_URL=postgres://user:pass@127.0.0.1:55432/caldav cargo run
+export DATABASE_URL=postgres://user:pass@localhost/caldav
+
+cargo run -- adduser alice 'a long passphrase' work   # argon2id, prints the href
+cargo run                                              # serves on :8099, BIND to change
 cargo test
 ```
+
+`DATABASE_URL` has no default. It briefly had one, and that default pointed
+at a throwaway benchmark container on one developer's machine -- which is how
+a server quietly writes into whatever happens to be listening.
+
+There is no account until `adduser` makes one. Nothing is seeded.
 
 ## Why this exists
 
@@ -79,7 +87,10 @@ first — talking to a working server. The RFC says what is *permitted*; a
 client does one specific thing, and if any step of it breaks the client shows
 no calendars and says nothing about why.
 
-Each test gets its own Postgres schema, pinned through the connection string.
+Each test gets its own Postgres schema, pinned through the connection string
+and dropped by a `Drop` impl rather than a line at the end of the test -- a
+failing assertion unwinds past that line and leaks exactly the schemas worth
+inspecting. Before the `Drop`, 76 schemas and 32MB had piled up unnoticed.
 The first version dropped and recreated shared tables instead, so parallel
 tests deleted each other's rows: 11 of 13 failed and the two that passed were
 simply the two that got there first. Running them serially would have hidden

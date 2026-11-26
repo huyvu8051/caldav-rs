@@ -19,7 +19,7 @@ use tower::ServiceExt;
 #[tokio::test]
 async fn options_advertises_calendar_access() {
     let app = app().await;
-    let res = app
+    let res = app.clone()
         .oneshot(Request::builder().method("OPTIONS").uri("/").body(Body::empty()).unwrap())
         .await
         .unwrap();
@@ -181,7 +181,7 @@ async fn get_returns_the_ics_and_its_etag() {
         .header("authorization", AUTH)
         .body(Body::empty())
         .unwrap();
-    let res = app.oneshot(req).await.unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     assert!(res.headers().get("etag").is_some());
     let ct = res.headers().get("content-type").unwrap().to_str().unwrap();
@@ -193,7 +193,7 @@ async fn get_returns_the_ics_and_its_etag() {
 #[tokio::test]
 async fn no_credentials_gets_a_challenge_not_a_blank_404() {
     let app = app().await;
-    let res = app
+    let res = app.clone()
         .oneshot(Request::builder().method("PROPFIND").uri("/").body(Body::empty()).unwrap())
         .await
         .unwrap();
@@ -224,7 +224,7 @@ async fn preflight_allows_the_dav_verbs() {
         .header("access-control-request-headers", "authorization,depth")
         .body(Body::empty())
         .unwrap();
-    let res = app.oneshot(req).await.unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
     let h = res.headers();
     let methods = h.get("access-control-allow-methods").unwrap().to_str().unwrap();
     assert!(methods.contains("PROPFIND"), "allow-methods: {methods}");
@@ -247,7 +247,7 @@ async fn an_actual_response_exposes_the_etag() {
         .header("origin", "https://webcaldav.example")
         .body(Body::empty())
         .unwrap();
-    let res = app.oneshot(req).await.unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
     let expose = res
         .headers()
         .get("access-control-expose-headers")
@@ -260,7 +260,7 @@ async fn an_actual_response_exposes_the_etag() {
 #[tokio::test]
 async fn well_known_redirects_to_the_root() {
     let app = app().await;
-    let res = app
+    let res = app.clone()
         .oneshot(
             Request::builder()
                 .method("PROPFIND")

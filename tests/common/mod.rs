@@ -56,7 +56,51 @@ pub const SEED_ICS: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUI
 DTSTAMP:20260101T000000Z\r\nDTSTART:20261125T090000Z\r\nDTEND:20261125T100000Z\r\n\
 SUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
-pub async fn app() -> axum::Router {
+/// Drops the schema when the test ends, however it ends.
+///
+/// Without this every `cargo test` leaves ~70 schemas behind: 76 of them and
+/// 32MB had accumulated before anyone looked. A `Drop` impl rather than a
+/// line at the end of each test, because a failing assertion unwinds past
+/// that line and leaks exactly the schemas you most want to inspect later.
+pub struct TestDb {
+    pub router: axum::Router,
+    schema: String,
+    url: String,
+}
+
+impl std::ops::Deref for TestDb {
+    type Target = axum::Router;
+    fn deref(&self) -> &axum::Router {
+        &self.router
+    }
+}
+
+impl Drop for TestDb {
+    fn drop(&mut self) {
+        let (schema, url) = (self.schema.clone(), self.url.clone());
+        // Drop runs outside async context, so the cleanup gets its own
+        // runtime. Blocking here is fine: it is the end of the test.
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Runtime::new() {
+                rt.block_on(async {
+                    if let Ok(pool) = sqlx::postgres::PgPoolOptions::new()
+                        .max_connections(1)
+                        .connect(&url)
+                        .await
+                    {
+                        let _ = sqlx::raw_sql(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+                            .execute(&pool)
+                            .await;
+                    }
+                });
+            }
+        })
+        .join()
+        .ok();
+    }
+}
+
+pub async fn app() -> TestDb {
     let url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://postgres:bench@127.0.0.1:55432/caldav".into());
 
@@ -89,7 +133,7 @@ pub async fn app() -> axum::Router {
     store.put_object(cid, "ev1.ics", "ev1", SEED_ICS, None, None).await.unwrap();
     store.create_calendar(pid, "personal", "Personal", None).await.unwrap();
 
-    caldav_rs::router(AppState { store })
+    TestDb { router: caldav_rs::router(AppState { store }), schema, url }
 }
 
 pub async fn request(
