@@ -265,15 +265,49 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?;
 
+        // Every refusal below ends the transaction EXPLICITLY, and none of them
+        // may be turned back into a bare `return`.
+        //
+        // Dropping a `sqlx::Transaction` is documented as rolling back, but in
+        // sqlx 0.8 the drop path only *queues* the ROLLBACK to be sent the next
+        // time that connection is used. The connection goes back to the pool
+        // still inside a transaction that holds `FOR UPDATE` on this row, and
+        // the next request to pick it up blocks on the lock the previous one
+        // never released. With a pool of four, four refused conditional writes
+        // wedge the server.
+        //
+        // This is not theoretical and it is not only a production concern:
+        // `if_match_prevents_the_lost_update` and
+        // `if_none_match_star_refuses_to_overwrite` are the only two tests that
+        // reach a refusal, and both hung indefinitely. With these three
+        // rollbacks they pass in 1.4s.
         if if_none_match_star && current.is_some() {
+            tx.rollback().await?;
             return Ok(None);
         }
         if let Some(want) = if_match {
             let want = want.trim();
             match &current {
-                None => return Ok(None),
+                None => {
+                    tx.rollback().await?;
+                    return Ok(None);
+                }
                 Some(have) if want != "*" && !want.split(',').any(|t| t.trim() == have) => {
                     tracing::debug!(%want, %have, "If-Match does not match the current ETag");
+                    // Counted here and not in the handler, because here is
+                    // the only place the two ETags are both in scope: the one
+                    // the client brought, and the one the row actually holds
+                    // while this transaction owns the lock on it. That is the
+                    // race, and this is the write that would have silently
+                    // overwritten someone under check-then-act.
+                    //
+                    // The other two arms are not races. `None` is a client
+                    // referring to an object that is gone, and the
+                    // `If-None-Match: *` arm above is a create that found
+                    // something already there -- both 412s, neither a lost
+                    // update. See `metrics::precondition_race`.
+                    crate::metrics::precondition_race();
+                    tx.rollback().await?;
                     return Ok(None);
                 }
                 _ => {}
