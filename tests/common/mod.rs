@@ -1,3 +1,9 @@
+// Compiled into every integration binary, each of which uses a different
+// subset -- `write.rs` never needs the discovery fixtures and vice versa. The
+// alternative is a crate per concern, which is more structure than a test
+// harness earns.
+#![allow(dead_code)]
+
 //! Shared harness.
 //!
 //! Each test gets its own Postgres schema, pinned through the connection
@@ -110,7 +116,10 @@ pub async fn app() -> TestDb {
         .connect(&url)
         .await
         .expect("Postgres must be running -- see the README");
-    sqlx::raw_sql(&format!("CREATE SCHEMA {schema}")).execute(&admin).await.unwrap();
+    sqlx::raw_sql(&format!("CREATE SCHEMA {schema}"))
+        .execute(&admin)
+        .await
+        .unwrap();
     admin.close().await;
 
     // search_path through the connection string rather than `after_connect`:
@@ -128,12 +137,28 @@ pub async fn app() -> TestDb {
     store.migrate().await.unwrap();
 
     let hash = caldav_rs::auth::hash_password("hunter2");
-    let pid = store.create_principal("alice", "Alice", &hash).await.unwrap();
-    let cid = store.create_calendar(pid, "work", "Work", Some("#0066cc")).await.unwrap();
-    store.put_object(cid, "ev1.ics", "ev1", SEED_ICS, None, None).await.unwrap();
-    store.create_calendar(pid, "personal", "Personal", None).await.unwrap();
+    let pid = store
+        .create_principal("alice", "Alice", &hash)
+        .await
+        .unwrap();
+    let cid = store
+        .create_calendar(pid, "work", "Work", Some("#0066cc"))
+        .await
+        .unwrap();
+    store
+        .put_object(cid, "ev1.ics", "ev1", SEED_ICS, None, None)
+        .await
+        .unwrap();
+    store
+        .create_calendar(pid, "personal", "Personal", None)
+        .await
+        .unwrap();
 
-    TestDb { router: caldav_rs::router(AppState { store }), schema, url }
+    TestDb {
+        router: caldav_rs::router(AppState { store }),
+        schema,
+        url,
+    }
 }
 
 pub async fn request(
@@ -143,13 +168,18 @@ pub async fn request(
     headers: &[(&str, &str)],
     body: Body,
 ) -> (StatusCode, String) {
-    let mut b = Request::builder().method(method).uri(path).header("authorization", AUTH);
+    let mut b = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("authorization", AUTH);
     for (k, v) in headers {
         b = b.header(*k, *v);
     }
     let res = app.clone().oneshot(b.body(body).unwrap()).await.unwrap();
     let status = res.status();
-    let bytes = axum::body::to_bytes(res.into_body(), 8 << 20).await.unwrap();
+    let bytes = axum::body::to_bytes(res.into_body(), 8 << 20)
+        .await
+        .unwrap();
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -185,8 +215,16 @@ pub async fn put(
     for (k, v) in headers {
         b = b.header(*k, *v);
     }
-    let res = app.clone().oneshot(b.body(Body::from(body.into())).unwrap()).await.unwrap();
-    let etag = res.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
+    let res = app
+        .clone()
+        .oneshot(b.body(Body::from(body.into())).unwrap())
+        .await
+        .unwrap();
+    let etag = res
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
     (res.status(), etag)
 }
 

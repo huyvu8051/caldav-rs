@@ -49,7 +49,10 @@ pub fn sync_token(seq: i64) -> String {
 }
 
 pub fn parse_sync_token(token: &str) -> Option<i64> {
-    token.strip_prefix("http://caldav-rs/ns/sync/")?.parse().ok()
+    token
+        .strip_prefix("http://caldav-rs/ns/sync/")?
+        .parse()
+        .ok()
 }
 
 /// `getctag` and `sync-token` are the same counter in different clothes.
@@ -74,7 +77,9 @@ pub fn fill_principal(res: &mut Response, requested: &[PropName], p: &Principal)
     let home = format!("/calendars/{}/", p.username);
     for name in requested {
         let value = match (name.ns.as_str(), name.local.as_str()) {
-            (NS_DAV, "resourcetype") => Some(PropValue::Raw("<D:collection/><D:principal/>".into())),
+            (NS_DAV, "resourcetype") => {
+                Some(PropValue::Raw("<D:collection/><D:principal/>".into()))
+            }
             (NS_DAV, "displayname") => Some(PropValue::Text(p.display_name.clone())),
             (NS_DAV, "current-user-principal") | (NS_DAV, "principal-URL") => {
                 Some(PropValue::Href(format!("/principals/{}/", p.username)))
@@ -151,13 +156,15 @@ pub fn fill_object_meta(res: &mut Response, requested: &[PropName], meta: &Objec
         let value = match (name.ns.as_str(), name.local.as_str()) {
             (NS_DAV, "resourcetype") => Some(PropValue::Empty),
             (NS_DAV, "getetag") => Some(PropValue::Text(meta.etag.clone())),
-            (NS_DAV, "getcontenttype") => {
-                Some(PropValue::Text("text/calendar; charset=utf-8; component=vevent".into()))
-            }
+            (NS_DAV, "getcontenttype") => Some(PropValue::Text(
+                "text/calendar; charset=utf-8; component=vevent".into(),
+            )),
             (NS_DAV, "getcontentlength") => Some(PropValue::Text(meta.size.to_string())),
-            (NS_DAV, "getlastmodified") => {
-                Some(PropValue::Text(meta.modified_at.format("%a, %d %b %Y %H:%M:%S GMT").to_string()))
-            }
+            (NS_DAV, "getlastmodified") => Some(PropValue::Text(
+                meta.modified_at
+                    .format("%a, %d %b %Y %H:%M:%S GMT")
+                    .to_string(),
+            )),
             _ => None,
         };
         place(res, name, value);
@@ -218,7 +225,10 @@ mod tests {
             &cal(),
         );
         let xml = multistatus(&[r]);
-        assert!(xml.contains("<CS:getctag>&quot;7&quot;</CS:getctag>"), "{xml}");
+        assert!(
+            xml.contains("<CS:getctag>&quot;7&quot;</CS:getctag>"),
+            "{xml}"
+        );
         assert!(xml.contains("sync/7"), "{xml}");
     }
 
@@ -233,16 +243,27 @@ mod tests {
         let mut c = cal();
         c.color = None;
         let mut r = Response::new("/calendars/alice/work/");
-        fill_calendar(&mut r, &[PropName::new(NS_ICAL, "calendar-color")], "alice", &c);
+        fill_calendar(
+            &mut r,
+            &[PropName::new(NS_ICAL, "calendar-color")],
+            "alice",
+            &c,
+        );
         let xml = multistatus(&[r]);
         assert!(xml.contains("404 Not Found"), "{xml}");
     }
 
     #[test]
     fn one_user_cannot_read_anothers_calendars() {
-        let theirs = Resource::Calendar { user: "bob".into(), cal: "work".into() };
+        let theirs = Resource::Calendar {
+            user: "bob".into(),
+            cal: "work".into(),
+        };
         assert!(!may_access(&theirs, "alice"));
-        let mine = Resource::Calendar { user: "alice".into(), cal: "work".into() };
+        let mine = Resource::Calendar {
+            user: "alice".into(),
+            cal: "work".into(),
+        };
         assert!(may_access(&mine, "alice"));
         // The root belongs to nobody and is how a client finds its principal.
         assert!(may_access(&Resource::Root, "alice"));

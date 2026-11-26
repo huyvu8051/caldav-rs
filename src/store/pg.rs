@@ -176,12 +176,13 @@ impl Store {
         let etag = etag_for(ics);
         let mut tx = self.pool.begin().await?;
 
-        let seq: i64 =
-            sqlx::query("UPDATE calendar SET sync_seq = sync_seq + 1 WHERE id = $1 RETURNING sync_seq")
-                .bind(calendar_id)
-                .fetch_one(&mut *tx)
-                .await?
-                .get("sync_seq");
+        let seq: i64 = sqlx::query(
+            "UPDATE calendar SET sync_seq = sync_seq + 1 WHERE id = $1 RETURNING sync_seq",
+        )
+        .bind(calendar_id)
+        .fetch_one(&mut *tx)
+        .await?
+        .get("sync_seq");
 
         let existed: bool = sqlx::query(
             "SELECT EXISTS (SELECT 1 FROM calendar_object WHERE calendar_id = $1 AND uri = $2)",
@@ -230,11 +231,7 @@ impl Store {
     /// Changes since `since`, newest state per uri. RFC 6578 wants one entry
     /// per resource even if it changed five times, so the log is collapsed
     /// here rather than replayed.
-    pub async fn changes_since(
-        &self,
-        calendar_id: i64,
-        since: i64,
-    ) -> Result<Vec<(String, i16)>> {
+    pub async fn changes_since(&self, calendar_id: i64, since: i64) -> Result<Vec<(String, i16)>> {
         let rows = sqlx::query(
             "SELECT DISTINCT ON (uri) uri, operation
              FROM calendar_change
@@ -245,7 +242,10 @@ impl Store {
         .bind(since)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().map(|r| (r.get("uri"), r.get("operation"))).collect())
+        Ok(rows
+            .into_iter()
+            .map(|r| (r.get("uri"), r.get("operation")))
+            .collect())
     }
 
     /// Every object with its body. Used by calendar-query, which has to look
@@ -289,22 +289,24 @@ impl Store {
 
     pub async fn delete_object(&self, calendar_id: i64, uri: &str) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
-        let removed = sqlx::query("DELETE FROM calendar_object WHERE calendar_id = $1 AND uri = $2")
-            .bind(calendar_id)
-            .bind(uri)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
+        let removed =
+            sqlx::query("DELETE FROM calendar_object WHERE calendar_id = $1 AND uri = $2")
+                .bind(calendar_id)
+                .bind(uri)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
         if removed == 0 {
             tx.rollback().await?;
             return Ok(false);
         }
-        let seq: i64 =
-            sqlx::query("UPDATE calendar SET sync_seq = sync_seq + 1 WHERE id = $1 RETURNING sync_seq")
-                .bind(calendar_id)
-                .fetch_one(&mut *tx)
-                .await?
-                .get("sync_seq");
+        let seq: i64 = sqlx::query(
+            "UPDATE calendar SET sync_seq = sync_seq + 1 WHERE id = $1 RETURNING sync_seq",
+        )
+        .bind(calendar_id)
+        .fetch_one(&mut *tx)
+        .await?
+        .get("sync_seq");
         // The row in calendar_object is gone; this is the only remaining
         // record that it ever existed, and the only way sync-collection can
         // report the deletion.

@@ -19,8 +19,15 @@ use tower::ServiceExt;
 #[tokio::test]
 async fn options_advertises_calendar_access() {
     let app = app().await;
-    let res = app.clone()
-        .oneshot(Request::builder().method("OPTIONS").uri("/").body(Body::empty()).unwrap())
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -45,7 +52,10 @@ async fn step_1_root_points_at_the_principal() {
     )
     .await;
     assert_eq!(status, StatusCode::MULTI_STATUS);
-    assert!(body.contains("<D:href>/principals/alice/</D:href>"), "{body}");
+    assert!(
+        body.contains("<D:href>/principals/alice/</D:href>"),
+        "{body}"
+    );
 }
 
 #[tokio::test]
@@ -64,7 +74,10 @@ async fn step_2_principal_points_at_the_calendar_home() {
     .await;
     assert_eq!(status, StatusCode::MULTI_STATUS);
     assert!(body.contains("<C:calendar-home-set>"), "{body}");
-    assert!(body.contains("<D:href>/calendars/alice/</D:href>"), "{body}");
+    assert!(
+        body.contains("<D:href>/calendars/alice/</D:href>"),
+        "{body}"
+    );
 }
 
 #[tokio::test]
@@ -90,7 +103,10 @@ async fn step_3_the_home_lists_every_calendar() {
     // The one that decides whether a client opens it at all.
     assert!(body.contains("<C:calendar/>"), "{body}");
     assert!(body.contains("<C:comp name=\"VEVENT\"/>"), "{body}");
-    assert!(body.contains("<I:calendar-color>#0066cc</I:calendar-color>"), "{body}");
+    assert!(
+        body.contains("<I:calendar-color>#0066cc</I:calendar-color>"),
+        "{body}"
+    );
     // personal has no colour, and must say so rather than omitting it.
     assert!(body.contains("404 Not Found"), "{body}");
 }
@@ -186,15 +202,24 @@ async fn get_returns_the_ics_and_its_etag() {
     assert!(res.headers().get("etag").is_some());
     let ct = res.headers().get("content-type").unwrap().to_str().unwrap();
     assert!(ct.starts_with("text/calendar"), "{ct}");
-    let body = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
     assert!(String::from_utf8_lossy(&body).contains("SUMMARY:Standup"));
 }
 
 #[tokio::test]
 async fn no_credentials_gets_a_challenge_not_a_blank_404() {
     let app = app().await;
-    let res = app.clone()
-        .oneshot(Request::builder().method("PROPFIND").uri("/").body(Body::empty()).unwrap())
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PROPFIND")
+                .uri("/")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
@@ -226,11 +251,22 @@ async fn preflight_allows_the_dav_verbs() {
         .unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
     let h = res.headers();
-    let methods = h.get("access-control-allow-methods").unwrap().to_str().unwrap();
+    let methods = h
+        .get("access-control-allow-methods")
+        .unwrap()
+        .to_str()
+        .unwrap();
     assert!(methods.contains("PROPFIND"), "allow-methods: {methods}");
     assert!(methods.contains("REPORT"), "allow-methods: {methods}");
-    let headers = h.get("access-control-allow-headers").unwrap().to_str().unwrap();
-    assert!(headers.to_lowercase().contains("depth"), "allow-headers: {headers}");
+    let headers = h
+        .get("access-control-allow-headers")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        headers.to_lowercase().contains("depth"),
+        "allow-headers: {headers}"
+    );
 }
 
 #[tokio::test]
@@ -260,7 +296,8 @@ async fn an_actual_response_exposes_the_etag() {
 #[tokio::test]
 async fn well_known_redirects_to_the_root() {
     let app = app().await;
-    let res = app.clone()
+    let res = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("PROPFIND")
@@ -272,4 +309,23 @@ async fn well_known_redirects_to_the_root() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::MOVED_PERMANENTLY);
     assert_eq!(res.headers().get("location").unwrap(), "/");
+}
+
+#[tokio::test]
+async fn healthz_answers_without_credentials() {
+    // A kubelet httpGet probe counts 401 as a failure, and every other route
+    // answers 401 unauthenticated -- so without this the pod would never
+    // become ready while working perfectly.
+    let app = app().await;
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
 }

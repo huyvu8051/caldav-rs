@@ -17,10 +17,21 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resource {
     Root,
-    Principal { user: String },
-    CalendarHome { user: String },
-    Calendar { user: String, cal: String },
-    Object { user: String, cal: String, uri: String },
+    Principal {
+        user: String,
+    },
+    CalendarHome {
+        user: String,
+    },
+    Calendar {
+        user: String,
+        cal: String,
+    },
+    Object {
+        user: String,
+        cal: String,
+        uri: String,
+    },
 }
 
 impl Resource {
@@ -30,7 +41,10 @@ impl Resource {
             [] => Resource::Root,
             ["principals", user] => Resource::Principal { user: dec(user)? },
             ["calendars", user] => Resource::CalendarHome { user: dec(user)? },
-            ["calendars", user, cal] => Resource::Calendar { user: dec(user)?, cal: dec(cal)? },
+            ["calendars", user, cal] => Resource::Calendar {
+                user: dec(user)?,
+                cal: dec(cal)?,
+            },
             ["calendars", user, cal, uri] => Resource::Object {
                 user: dec(user)?,
                 cal: dec(cal)?,
@@ -121,15 +135,22 @@ mod tests {
         assert_eq!(Resource::parse(""), Some(Resource::Root));
         assert_eq!(
             Resource::parse("/principals/alice/"),
-            Some(Resource::Principal { user: "alice".into() })
+            Some(Resource::Principal {
+                user: "alice".into()
+            })
         );
         assert_eq!(
             Resource::parse("/calendars/alice"),
-            Some(Resource::CalendarHome { user: "alice".into() })
+            Some(Resource::CalendarHome {
+                user: "alice".into()
+            })
         );
         assert_eq!(
             Resource::parse("/calendars/alice/work/"),
-            Some(Resource::Calendar { user: "alice".into(), cal: "work".into() })
+            Some(Resource::Calendar {
+                user: "alice".into(),
+                cal: "work".into()
+            })
         );
         assert_eq!(
             Resource::parse("/calendars/alice/work/ev1.ics"),
@@ -146,7 +167,10 @@ mod tests {
     fn collections_keep_their_trailing_slash() {
         // Clients resolve child hrefs against this. Drop the slash and they
         // build siblings instead of children.
-        let cal = Resource::Calendar { user: "alice".into(), cal: "work".into() };
+        let cal = Resource::Calendar {
+            user: "alice".into(),
+            cal: "work".into(),
+        };
         assert!(cal.href().ends_with('/'));
         let obj = Resource::Object {
             user: "alice".into(),
@@ -158,8 +182,17 @@ mod tests {
 
     #[test]
     fn round_trips_awkward_names() {
-        for name in ["with space", "with/slash", "with?question", "tiếng việt", "a#b"] {
-            let r = Resource::Calendar { user: "alice".into(), cal: name.into() };
+        for name in [
+            "with space",
+            "with/slash",
+            "with?question",
+            "tiếng việt",
+            "a#b",
+        ] {
+            let r = Resource::Calendar {
+                user: "alice".into(),
+                cal: name.into(),
+            };
             let parsed = Resource::parse(&r.href()).expect("href must parse back");
             assert_eq!(parsed, r, "round trip failed for {name:?}");
         }

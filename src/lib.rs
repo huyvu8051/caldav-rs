@@ -19,6 +19,11 @@ pub struct AppState {
 
 pub fn router(state: AppState) -> Router {
     Router::new()
+        // Unauthenticated, so a kubelet probe can use it. Every real route
+        // answers 401 without credentials, and a kubelet treats 401 as a
+        // failure -- a readiness probe on `/` would leave a perfectly healthy
+        // pod permanently unready.
+        .route("/healthz", any(|| async { "ok" }))
         .route("/.well-known/caldav", any(dav::handlers::well_known))
         .route("/.well-known/carddav", any(dav::handlers::well_known))
         // axum's MethodFilter has no variants for PROPFIND or REPORT, so one
@@ -38,13 +43,11 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn stamp_dav_headers(
-    req: Request<Body>,
-    next: axum::middleware::Next,
-) -> Response {
+async fn stamp_dav_headers(req: Request<Body>, next: axum::middleware::Next) -> Response {
     let mut res = next.run(req).await;
     let h = res.headers_mut();
-    h.entry("dav").or_insert_with(|| dav::handlers::DAV_HEADER.parse().unwrap());
+    h.entry("dav")
+        .or_insert_with(|| dav::handlers::DAV_HEADER.parse().unwrap());
     h.entry(axum::http::header::ALLOW)
         .or_insert_with(|| dav::handlers::ALLOW.parse().unwrap());
     res
@@ -108,5 +111,8 @@ fn dav_cors() -> CorsLayer {
             HeaderName::from_static("if-match"),
             HeaderName::from_static("if-none-match"),
         ])
-        .expose_headers([HeaderName::from_static("etag"), HeaderName::from_static("dav")])
+        .expose_headers([
+            HeaderName::from_static("etag"),
+            HeaderName::from_static("dav"),
+        ])
 }

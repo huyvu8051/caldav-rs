@@ -15,18 +15,40 @@ use tower::ServiceExt;
 async fn put_creates_then_updates() {
     let app = app().await;
 
-    let (status, etag) = put(&app, "/calendars/alice/work/new.ics", ics("new", "Lunch"), &[]).await;
+    let (status, etag) = put(
+        &app,
+        "/calendars/alice/work/new.ics",
+        ics("new", "Lunch"),
+        &[],
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED);
     let etag = etag.expect("a create must return the new ETag");
 
     // Same href again is an update, not a second object.
-    let (status, etag2) =
-        put(&app, "/calendars/alice/work/new.ics", ics("new", "Lunch moved"), &[]).await;
+    let (status, etag2) = put(
+        &app,
+        "/calendars/alice/work/new.ics",
+        ics("new", "Lunch moved"),
+        &[],
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_ne!(etag2.unwrap(), etag, "a changed body must change the ETag");
 
-    let (_, body) = send(&app, "PROPFIND", "/calendars/alice/work/", "1", PROPFIND_ETAG).await;
-    assert_eq!(body.matches("new.ics").count(), 1, "one object, not two: {body}");
+    let (_, body) = send(
+        &app,
+        "PROPFIND",
+        "/calendars/alice/work/",
+        "1",
+        PROPFIND_ETAG,
+    )
+    .await;
+    assert_eq!(
+        body.matches("new.ics").count(),
+        1,
+        "one object, not two: {body}"
+    );
 }
 
 #[tokio::test]
@@ -35,8 +57,20 @@ async fn an_identical_put_does_not_invent_a_new_version() {
     // re-uploads what it already has would make every other client
     // re-download an object that did not change.
     let app = app().await;
-    let (_, first) = put(&app, "/calendars/alice/work/same.ics", ics("same", "X"), &[]).await;
-    let (_, second) = put(&app, "/calendars/alice/work/same.ics", ics("same", "X"), &[]).await;
+    let (_, first) = put(
+        &app,
+        "/calendars/alice/work/same.ics",
+        ics("same", "X"),
+        &[],
+    )
+    .await;
+    let (_, second) = put(
+        &app,
+        "/calendars/alice/work/same.ics",
+        ics("same", "X"),
+        &[],
+    )
+    .await;
     assert_eq!(first, second);
 }
 
@@ -113,9 +147,23 @@ async fn an_object_with_no_uid_is_refused_with_a_condition() {
 #[tokio::test]
 async fn delete_removes_it_and_a_second_delete_is_404() {
     let app = app().await;
-    let res = request(&app, "DELETE", "/calendars/alice/work/ev1.ics", &[], Body::empty()).await;
+    let res = request(
+        &app,
+        "DELETE",
+        "/calendars/alice/work/ev1.ics",
+        &[],
+        Body::empty(),
+    )
+    .await;
     assert_eq!(res.0, StatusCode::NO_CONTENT);
-    let res = request(&app, "DELETE", "/calendars/alice/work/ev1.ics", &[], Body::empty()).await;
+    let res = request(
+        &app,
+        "DELETE",
+        "/calendars/alice/work/ev1.ics",
+        &[],
+        Body::empty(),
+    )
+    .await;
     assert_eq!(res.0, StatusCode::NOT_FOUND);
 }
 
@@ -144,8 +192,14 @@ async fn mkcalendar_creates_one_and_refuses_to_replace_it() {
     <d:displayname>Holidays</d:displayname>
     <ca:calendar-color>#8a9a7b</ca:calendar-color>
   </d:prop></d:set></c:mkcalendar>"#;
-    let (status, _) =
-        request(&app, "MKCALENDAR", "/calendars/alice/holidays/", &[], Body::from(body)).await;
+    let (status, _) = request(
+        &app,
+        "MKCALENDAR",
+        "/calendars/alice/holidays/",
+        &[],
+        Body::from(body),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED);
 
     let (_, listing) = send(&app, "PROPFIND", "/calendars/alice/", "1", PROPFIND_NAMES).await;
@@ -154,8 +208,14 @@ async fn mkcalendar_creates_one_and_refuses_to_replace_it() {
 
     // A second MKCALENDAR on the same href is 405, not a silent replacement
     // of whatever was there.
-    let (status, _) =
-        request(&app, "MKCALENDAR", "/calendars/alice/holidays/", &[], Body::from(body)).await;
+    let (status, _) = request(
+        &app,
+        "MKCALENDAR",
+        "/calendars/alice/holidays/",
+        &[],
+        Body::from(body),
+    )
+    .await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
 
@@ -169,8 +229,14 @@ async fn proppatch_sets_what_it_can_and_refuses_the_rest() {
     <ca:calendar-color>#112233</ca:calendar-color>
     <d:getetag>nonsense</d:getetag>
   </d:prop></d:set></d:propertyupdate>"#;
-    let (status, out) =
-        request(&app, "PROPPATCH", "/calendars/alice/work/", &[], Body::from(body)).await;
+    let (status, out) = request(
+        &app,
+        "PROPPATCH",
+        "/calendars/alice/work/",
+        &[],
+        Body::from(body),
+    )
+    .await;
     assert_eq!(status, StatusCode::MULTI_STATUS);
     assert!(out.contains("200 OK"), "{out}");
     // getetag is not settable. 403 says "never will be"; 404 would invite a
@@ -193,12 +259,35 @@ async fn sync_collection_reports_only_what_changed() {
     let token = extract_token(&first).expect("a sync reply must carry the next token");
 
     // Nothing has happened since.
-    let (_, quiet) = send(&app, "REPORT", "/calendars/alice/work/", "1", &sync_with(&token)).await;
-    assert!(!quiet.contains("ev1.ics"), "unchanged objects must not be resent: {quiet}");
+    let (_, quiet) = send(
+        &app,
+        "REPORT",
+        "/calendars/alice/work/",
+        "1",
+        &sync_with(&token),
+    )
+    .await;
+    assert!(
+        !quiet.contains("ev1.ics"),
+        "unchanged objects must not be resent: {quiet}"
+    );
 
     // One write, and only that one comes back.
-    put(&app, "/calendars/alice/work/fresh.ics", ics("fresh", "New"), &[]).await;
-    let (_, after) = send(&app, "REPORT", "/calendars/alice/work/", "1", &sync_with(&token)).await;
+    put(
+        &app,
+        "/calendars/alice/work/fresh.ics",
+        ics("fresh", "New"),
+        &[],
+    )
+    .await;
+    let (_, after) = send(
+        &app,
+        "REPORT",
+        "/calendars/alice/work/",
+        "1",
+        &sync_with(&token),
+    )
+    .await;
     assert!(after.contains("fresh.ics"), "{after}");
     assert!(!after.contains("ev1.ics"), "{after}");
 }
@@ -211,11 +300,28 @@ async fn sync_collection_reports_deletions() {
     let (_, first) = send(&app, "REPORT", "/calendars/alice/work/", "1", SYNC_INITIAL).await;
     let token = extract_token(&first).unwrap();
 
-    request(&app, "DELETE", "/calendars/alice/work/ev1.ics", &[], Body::empty()).await;
+    request(
+        &app,
+        "DELETE",
+        "/calendars/alice/work/ev1.ics",
+        &[],
+        Body::empty(),
+    )
+    .await;
 
-    let (_, after) = send(&app, "REPORT", "/calendars/alice/work/", "1", &sync_with(&token)).await;
+    let (_, after) = send(
+        &app,
+        "REPORT",
+        "/calendars/alice/work/",
+        "1",
+        &sync_with(&token),
+    )
+    .await;
     assert!(after.contains("ev1.ics"), "{after}");
-    assert!(after.contains("404 Not Found"), "the deletion must be reported: {after}");
+    assert!(
+        after.contains("404 Not Found"),
+        "the deletion must be reported: {after}"
+    );
 }
 
 #[tokio::test]
@@ -245,7 +351,10 @@ async fn calendar_query_now_narrows_by_time_range() {
 
     let out_of_range = query_range("20270101T000000Z", "20270201T000000Z");
     let (_, miss) = send(&app, "REPORT", "/calendars/alice/work/", "1", &out_of_range).await;
-    assert!(!miss.contains("ev1.ics"), "the filter must actually narrow: {miss}");
+    assert!(
+        !miss.contains("ev1.ics"),
+        "the filter must actually narrow: {miss}"
+    );
 }
 
 #[tokio::test]
@@ -254,11 +363,9 @@ async fn a_recurring_event_is_found_in_a_much_later_month() {
     // stored bounds: a weekly event's row says January, and the client is
     // asking about June.
     let app = app().await;
-    let ics = format!(
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:weekly\r\n\
+    let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:weekly\r\n\
 DTSTAMP:20260101T000000Z\r\nDTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\n\
-RRULE:FREQ=WEEKLY;BYDAY=MO\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-    );
+RRULE:FREQ=WEEKLY;BYDAY=MO\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     put(&app, "/calendars/alice/work/weekly.ics", ics, &[]).await;
 
     let june = query_range("20260601T000000Z", "20260701T000000Z");
@@ -269,8 +376,15 @@ RRULE:FREQ=WEEKLY;BYDAY=MO\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n
 #[tokio::test]
 async fn a_put_is_immediately_readable_by_get() {
     let app = app().await;
-    put(&app, "/calendars/alice/work/rt.ics", ics("rt", "Round trip"), &[]).await;
-    let res = app.clone()
+    put(
+        &app,
+        "/calendars/alice/work/rt.ics",
+        ics("rt", "Round trip"),
+        &[],
+    )
+    .await;
+    let res = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("GET")
@@ -282,7 +396,9 @@ async fn a_put_is_immediately_readable_by_get() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
     let text = String::from_utf8_lossy(&body);
     // Stored verbatim: a client's own formatting and X- properties survive,
     // because it may compare against them later.
@@ -293,7 +409,12 @@ async fn a_put_is_immediately_readable_by_get() {
 #[tokio::test]
 async fn one_user_cannot_write_into_anothers_calendar() {
     let app = app().await;
-    let (status, _) =
-        put_raw(&app, "/calendars/bob/work/x.ics", &ics("x", "Intruder"), &[]).await;
+    let (status, _) = put_raw(
+        &app,
+        "/calendars/bob/work/x.ics",
+        &ics("x", "Intruder"),
+        &[],
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }

@@ -16,6 +16,13 @@
 //! Break any one of those and discovery stops at that step, silently -- the
 //! client simply shows no calendars.
 
+// Handlers return `Result<HttpResponse, HttpResponse>` so they can bail with
+// `?`. Clippy objects to the size of the Err variant, but boxing it would add
+// an allocation on every request to move a value that is already going
+// straight out of the function -- both arms are finished responses, not
+// errors being carried anywhere.
+#![allow(clippy::result_large_err)]
+
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, Request, StatusCode};
@@ -30,8 +37,7 @@ use crate::AppState;
 /// Advertised on every response to OPTIONS. `calendar-access` is what makes a
 /// client try CalDAV at all; without it they treat the server as plain WebDAV.
 pub const DAV_HEADER: &str = "1, 3, calendar-access";
-pub const ALLOW: &str =
-    "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, REPORT, MKCALENDAR";
+pub const ALLOW: &str = "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, REPORT, MKCALENDAR";
 
 pub async fn options() -> HttpResponse {
     HttpResponse::builder()
@@ -63,20 +69,46 @@ fn xml_response(status: StatusCode, body: String) -> HttpResponse {
 fn unauthorized() -> HttpResponse {
     HttpResponse::builder()
         .status(StatusCode::UNAUTHORIZED)
-        .header(header::WWW_AUTHENTICATE, r#"Basic realm="caldav", charset="UTF-8""#)
+        .header(
+            header::WWW_AUTHENTICATE,
+            r#"Basic realm="caldav", charset="UTF-8""#,
+        )
         .body(Body::empty())
         .unwrap()
 }
 
-/// `Depth` defaults to infinity per RFC 4918, but a calendar home with
-/// infinity would walk every object in every calendar. Clamped to 1, which is
-/// what the depth-limited servers do and what clients actually ask for.
-fn depth(headers: &HeaderMap) -> u8 {
+/// `Depth` for a PROPFIND. `None` means the client asked for infinity.
+///
+/// RFC 4918 lets a server refuse infinite depth, and this one does: a calendar
+/// home at infinity walks every object in every calendar. Refusing is not the
+/// same as silently clamping, though -- a client that asked for the whole tree
+/// and received one level has been quietly given the wrong answer. It gets a
+/// 403 with `DAV:propfind-finite-depth` instead, which CalDAVTester checks in
+/// eleven separate tests and which the first version of this server failed
+/// every one of.
+fn depth(headers: &HeaderMap) -> Option<u8> {
     match headers.get("depth").and_then(|v| v.to_str().ok()) {
-        Some("0") => 0,
-        Some("1") => 1,
-        _ => 1,
+        Some("0") => Some(0),
+        Some("1") => Some(1),
+        Some(other) if other.eq_ignore_ascii_case("infinity") => None,
+        // Absent defaults to infinity per RFC 4918 9.1, but every client sends
+        // one explicitly and treating a missing header as a refusal would
+        // break the few that do not.
+        None => Some(1),
+        _ => Some(1),
     }
+}
+
+/// `DAV:` conditions, for errors that are not CalDAV-specific.
+fn dav_precondition(status: StatusCode, condition: &str) -> HttpResponse {
+    let body = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><D:error xmlns:D="DAV:"><D:{condition}/></D:error>"#
+    );
+    HttpResponse::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
+        .body(Body::from(body))
+        .unwrap()
 }
 
 pub async fn propfind(
@@ -111,7 +143,12 @@ pub async fn propfind(
         Err(_) => return Err(StatusCode::BAD_REQUEST.into_response()),
     };
 
-    let depth = depth(&parts.headers);
+    let Some(depth) = depth(&parts.headers) else {
+        return Err(dav_precondition(
+            StatusCode::FORBIDDEN,
+            "propfind-finite-depth",
+        ));
+    };
     let mut responses = Vec::new();
 
     match &resource {
@@ -132,7 +169,11 @@ pub async fn propfind(
             if depth >= 1 {
                 let cals = state.store.calendars(user.id).await.map_err(internal)?;
                 for c in cals {
-                    let href = Resource::Calendar { user: u.clone(), cal: c.uri.clone() }.href();
+                    let href = Resource::Calendar {
+                        user: u.clone(),
+                        cal: c.uri.clone(),
+                    }
+                    .href();
                     let mut cr = Response::new(href);
                     props::fill_calendar(&mut cr, &requested, u, &c);
                     responses.push(cr);
@@ -151,9 +192,12 @@ pub async fn propfind(
             responses.push(r);
             if depth >= 1 {
                 for m in state.store.object_metas(c.id).await.map_err(internal)? {
-                    let href =
-                        Resource::Object { user: u.clone(), cal: cal.clone(), uri: m.uri.clone() }
-                            .href();
+                    let href = Resource::Object {
+                        user: u.clone(),
+                        cal: cal.clone(),
+                        uri: m.uri.clone(),
+                    }
+                    .href();
                     let mut or = Response::new(href);
                     props::fill_object_meta(&mut or, &requested, &m);
                     responses.push(or);
@@ -178,7 +222,10 @@ pub async fn propfind(
         }
     }
 
-    Ok(xml_response(StatusCode::MULTI_STATUS, xml::multistatus(&responses)))
+    Ok(xml_response(
+        StatusCode::MULTI_STATUS,
+        xml::multistatus(&responses),
+    ))
 }
 
 pub async fn report(
@@ -229,11 +276,18 @@ pub async fn report(
                     _ => None,
                 })
                 .collect();
-            let found = state.store.objects_by_uri(cal.id, &uris).await.map_err(internal)?;
+            let found = state
+                .store
+                .objects_by_uri(cal.id, &uris)
+                .await
+                .map_err(internal)?;
             for uri in &uris {
-                let href =
-                    Resource::Object { user: u.clone(), cal: cal_uri.clone(), uri: uri.clone() }
-                        .href();
+                let href = Resource::Object {
+                    user: u.clone(),
+                    cal: cal_uri.clone(),
+                    uri: uri.clone(),
+                }
+                .href();
                 match found.iter().find(|o| &o.uri == uri) {
                     Some(o) => {
                         let mut r = Response::new(href);
@@ -267,9 +321,12 @@ pub async fn report(
                         continue;
                     }
                 }
-                let href =
-                    Resource::Object { user: u.clone(), cal: cal_uri.clone(), uri: o.uri.clone() }
-                        .href();
+                let href = Resource::Object {
+                    user: u.clone(),
+                    cal: cal_uri.clone(),
+                    uri: o.uri.clone(),
+                }
+                .href();
                 let mut r = Response::new(href);
                 fill_object_full(&mut r, &requested, o);
                 responses.push(r);
@@ -289,15 +346,29 @@ pub async fn report(
             };
             let wants_data = requested.iter().any(|p| p.local == "calendar-data");
 
-            let changed = state.store.changes_since(cal.id, since).await.map_err(internal)?;
-            let live_uris: Vec<String> =
-                changed.iter().filter(|(_, op)| *op != 3).map(|(u, _)| u.clone()).collect();
-            let live = state.store.objects_by_uri(cal.id, &live_uris).await.map_err(internal)?;
+            let changed = state
+                .store
+                .changes_since(cal.id, since)
+                .await
+                .map_err(internal)?;
+            let live_uris: Vec<String> = changed
+                .iter()
+                .filter(|(_, op)| *op != 3)
+                .map(|(u, _)| u.clone())
+                .collect();
+            let live = state
+                .store
+                .objects_by_uri(cal.id, &live_uris)
+                .await
+                .map_err(internal)?;
 
             for (uri, op) in &changed {
-                let href =
-                    Resource::Object { user: u.clone(), cal: cal_uri.clone(), uri: uri.clone() }
-                        .href();
+                let href = Resource::Object {
+                    user: u.clone(),
+                    cal: cal_uri.clone(),
+                    uri: uri.clone(),
+                }
+                .href();
                 // Deleted objects are reported as a bare 404 response with no
                 // propstat. This is the only thing that tells a client to drop
                 // its copy, and it is why the change log is append-only.
@@ -333,7 +404,10 @@ pub async fn report(
         _ => return Err(StatusCode::BAD_REQUEST.into_response()),
     }
 
-    Ok(xml_response(StatusCode::MULTI_STATUS, xml::multistatus(&responses)))
+    Ok(xml_response(
+        StatusCode::MULTI_STATUS,
+        xml::multistatus(&responses),
+    ))
 }
 
 fn fill_object_full(
@@ -347,8 +421,10 @@ fn fill_object_full(
         size: obj.size,
         modified_at: obj.modified_at,
     };
-    let (data, rest): (Vec<_>, Vec<_>) =
-        requested.iter().cloned().partition(|p| p.local == "calendar-data");
+    let (data, rest): (Vec<_>, Vec<_>) = requested
+        .iter()
+        .cloned()
+        .partition(|p| p.local == "calendar-data");
     props::fill_object_meta(res, &rest, &meta);
     for name in data {
         res.set(name, xml::PropValue::Text(obj.ics.clone()));
@@ -396,56 +472,25 @@ fn root_element(xml: &str) -> Option<String> {
     let start = xml.find('<')?;
     let rest = &xml[start..];
     // Skip the declaration and any processing instructions.
-    let rest = rest.strip_prefix("<?").map_or(rest, |r| {
-        r.find("?>").map_or(rest, |i| &r[i + 2..])
-    });
+    let rest = rest
+        .strip_prefix("<?")
+        .map_or(rest, |r| r.find("?>").map_or(rest, |i| &r[i + 2..]));
     let open = rest.find('<')? + 1;
     let tail = &rest[open..];
     let end = tail.find(|c: char| c.is_whitespace() || c == '>' || c == '/')?;
-    Some(tail[..end].rsplit(':').next().unwrap_or(&tail[..end]).to_string())
+    Some(
+        tail[..end]
+            .rsplit(':')
+            .next()
+            .unwrap_or(&tail[..end])
+            .to_string(),
+    )
 }
 
 fn internal<E: std::fmt::Display>(e: E) -> HttpResponse {
     tracing::error!(error = %e, "store error");
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finds_the_report_type_from_the_root_element() {
-        assert_eq!(
-            root_element(
-                r#"<?xml version="1.0"?><c:calendar-multiget xmlns:c="urn:ietf:params:xml:ns:caldav">"#
-            )
-            .as_deref(),
-            Some("calendar-multiget")
-        );
-        assert_eq!(
-            root_element(r#"<calendar-query xmlns="urn:ietf:params:xml:ns:caldav"/>"#).as_deref(),
-            Some("calendar-query")
-        );
-        assert_eq!(
-            root_element(r#"<?xml version="1.0"?><d:sync-collection xmlns:d="DAV:">"#).as_deref(),
-            Some("sync-collection")
-        );
-    }
-
-    #[test]
-    fn depth_defaults_to_one_not_infinity() {
-        // Infinity on a calendar home would walk every object in every
-        // calendar. No client asks for it and no server should offer it.
-        let mut h = HeaderMap::new();
-        assert_eq!(depth(&h), 1);
-        h.insert("depth", "0".parse().unwrap());
-        assert_eq!(depth(&h), 0);
-        h.insert("depth", "infinity".parse().unwrap());
-        assert_eq!(depth(&h), 1);
-    }
-}
-
 
 /// `PUT` an object.
 ///
@@ -491,10 +536,7 @@ pub async fn put(
         .ok_or_else(|| precondition(StatusCode::BAD_REQUEST, "valid-calendar-object-resource"))?;
 
     let existing = state.store.object(c.id, &uri).await.map_err(internal)?;
-    if let Err(r) = check_preconditions(&parts.headers, existing.as_ref().map(|o| o.etag.as_str()))
-    {
-        return Err(r);
-    }
+    check_preconditions(&parts.headers, existing.as_ref().map(|o| o.etag.as_str()))?;
 
     let etag = state
         .store
@@ -503,7 +545,11 @@ pub async fn put(
         .map_err(internal)?;
 
     Ok(HttpResponse::builder()
-        .status(if existing.is_some() { StatusCode::NO_CONTENT } else { StatusCode::CREATED })
+        .status(if existing.is_some() {
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::CREATED
+        })
         .header(header::ETAG, etag)
         .body(Body::empty())
         .unwrap())
@@ -538,15 +584,20 @@ pub async fn delete(
     };
     // A conditional delete matters as much as a conditional write: deleting
     // an event someone else just rescheduled destroys their change.
-    if let Err(r) = check_preconditions(req.headers(), Some(&existing.etag)) {
-        return Err(r);
-    }
-    state.store.delete_object(c.id, &uri).await.map_err(internal)?;
+    check_preconditions(req.headers(), Some(&existing.etag))?;
+    state
+        .store
+        .delete_object(c.id, &uri)
+        .await
+        .map_err(internal)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 fn check_preconditions(headers: &HeaderMap, current: Option<&str>) -> Result<(), HttpResponse> {
-    if let Some(inm) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
+    if let Some(inm) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    {
         if inm.trim() == "*" && current.is_some() {
             return Err(StatusCode::PRECONDITION_FAILED.into_response());
         }
@@ -569,7 +620,8 @@ fn check_preconditions(headers: &HeaderMap, current: Option<&str>) -> Result<(),
 fn precondition(status: StatusCode, condition: &str) -> HttpResponse {
     let body = format!(
         r#"<?xml version="1.0" encoding="utf-8"?><D:error xmlns:D="DAV:" xmlns:C="{}"><C:{}/></D:error>"#,
-        xml::NS_CALDAV, condition
+        xml::NS_CALDAV,
+        condition
     );
     HttpResponse::builder()
         .status(status)
@@ -596,13 +648,21 @@ pub async fn mkcalendar(
     let Resource::Calendar { cal, .. } = resource else {
         return Err(StatusCode::METHOD_NOT_ALLOWED.into_response());
     };
-    if state.store.calendar(user.id, &cal).await.map_err(internal)?.is_some() {
+    if state
+        .store
+        .calendar(user.id, &cal)
+        .await
+        .map_err(internal)?
+        .is_some()
+    {
         // RFC 4918 5.1: MKCOL on an existing resource is 405, not a silent
         // overwrite of someone's calendar.
         return Err(StatusCode::METHOD_NOT_ALLOWED.into_response());
     }
 
-    let raw = axum::body::to_bytes(body, 1 << 20).await.unwrap_or_default();
+    let raw = axum::body::to_bytes(body, 1 << 20)
+        .await
+        .unwrap_or_default();
     let text = String::from_utf8_lossy(&raw);
     let set = xml::parse_proppatch(&text).unwrap_or_default();
     let name = set
@@ -610,7 +670,10 @@ pub async fn mkcalendar(
         .find(|(p, _)| p.local == "displayname")
         .map(|(_, v)| v.clone())
         .unwrap_or_else(|| cal.clone());
-    let color = set.iter().find(|(p, _)| p.local == "calendar-color").map(|(_, v)| v.clone());
+    let color = set
+        .iter()
+        .find(|(p, _)| p.local == "calendar-color")
+        .map(|(_, v)| v.clone());
 
     state
         .store
@@ -679,7 +742,13 @@ pub async fn proppatch(
     }
     state
         .store
-        .set_calendar_props(c.id, name.as_deref(), color.as_deref(), desc.as_deref(), order)
+        .set_calendar_props(
+            c.id,
+            name.as_deref(),
+            color.as_deref(),
+            desc.as_deref(),
+            order,
+        )
         .await
         .map_err(internal)?;
 
@@ -690,5 +759,46 @@ pub async fn proppatch(
     for p in refused {
         r.forbidden(p);
     }
-    Ok(xml_response(StatusCode::MULTI_STATUS, xml::multistatus(&[r])))
+    Ok(xml_response(
+        StatusCode::MULTI_STATUS,
+        xml::multistatus(&[r]),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_report_type_from_the_root_element() {
+        assert_eq!(
+            root_element(
+                r#"<?xml version="1.0"?><c:calendar-multiget xmlns:c="urn:ietf:params:xml:ns:caldav">"#
+            )
+            .as_deref(),
+            Some("calendar-multiget")
+        );
+        assert_eq!(
+            root_element(r#"<calendar-query xmlns="urn:ietf:params:xml:ns:caldav"/>"#).as_deref(),
+            Some("calendar-query")
+        );
+        assert_eq!(
+            root_element(r#"<?xml version="1.0"?><d:sync-collection xmlns:d="DAV:">"#).as_deref(),
+            Some("sync-collection")
+        );
+    }
+
+    #[test]
+    fn infinite_depth_is_refused_not_clamped() {
+        // Infinity on a calendar home would walk every object in every
+        // calendar. No client asks for it and no server should offer it.
+        let mut h = HeaderMap::new();
+        assert_eq!(depth(&h), Some(1));
+        h.insert("depth", "0".parse().unwrap());
+        assert_eq!(depth(&h), Some(0));
+        h.insert("depth", "infinity".parse().unwrap());
+        // Refused, not clamped: a client that asked for the whole tree and
+        // got one level has been handed the wrong answer silently.
+        assert_eq!(depth(&h), None);
+    }
 }

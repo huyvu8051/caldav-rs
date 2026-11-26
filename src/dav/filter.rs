@@ -59,8 +59,10 @@ impl TimeRange {
         // the recurrence expansion needs a ceiling or it runs to the crate's
         // own limit. A century is past any calendar's useful horizon.
         (
-            self.start.unwrap_or_else(|| Utc.with_ymd_and_hms(1900, 1, 1, 0, 0, 0).unwrap()),
-            self.end.unwrap_or_else(|| Utc.with_ymd_and_hms(2100, 1, 1, 0, 0, 0).unwrap()),
+            self.start
+                .unwrap_or_else(|| Utc.with_ymd_and_hms(1900, 1, 1, 0, 0, 0).unwrap()),
+            self.end
+                .unwrap_or_else(|| Utc.with_ymd_and_hms(2100, 1, 1, 0, 0, 0).unwrap()),
         )
     }
 }
@@ -93,8 +95,15 @@ pub fn parse(body: &str) -> Option<CompFilter> {
                 continue;
             }
             Ok(Event::End(e)) => {
-                close(local_name(e.name().as_ref()), &mut stack, &mut prop_stack, &mut root,
-                      &mut in_filter, &mut pending_match, &mut text_buf);
+                close(
+                    local_name(e.name().as_ref()),
+                    &mut stack,
+                    &mut prop_stack,
+                    &mut root,
+                    &mut in_filter,
+                    &mut pending_match,
+                    &mut text_buf,
+                );
                 continue;
             }
             Ok(Event::Eof) => break,
@@ -105,12 +114,14 @@ pub fn parse(body: &str) -> Option<CompFilter> {
         let local = local_name(e.name().as_ref());
         match local.as_str() {
             "filter" => in_filter = true,
-            "comp-filter" if in_filter => {
-                stack.push(CompFilter { name: attr(&e, "name"), ..Default::default() })
-            }
-            "prop-filter" if in_filter => {
-                prop_stack.push(PropFilter { name: attr(&e, "name"), ..Default::default() })
-            }
+            "comp-filter" if in_filter => stack.push(CompFilter {
+                name: attr(&e, "name"),
+                ..Default::default()
+            }),
+            "prop-filter" if in_filter => prop_stack.push(PropFilter {
+                name: attr(&e, "name"),
+                ..Default::default()
+            }),
             "time-range" if in_filter => {
                 let tr = TimeRange {
                     start: parse_stamp(&attr(&e, "start")),
@@ -140,8 +151,15 @@ pub fn parse(body: &str) -> Option<CompFilter> {
         }
 
         if self_closing {
-            close(local, &mut stack, &mut prop_stack, &mut root, &mut in_filter,
-                  &mut pending_match, &mut text_buf);
+            close(
+                local,
+                &mut stack,
+                &mut prop_stack,
+                &mut root,
+                &mut in_filter,
+                &mut pending_match,
+                &mut text_buf,
+            );
         }
     }
     root
@@ -203,7 +221,9 @@ pub fn matches(filter: &CompFilter, ics: &str, parsed: Option<&Component>) -> bo
 }
 
 fn match_comp(f: &CompFilter, ics: &str, parsed: Option<&Component>) -> bool {
-    let present = parsed.map(|c| c.kind.eq_ignore_ascii_case(&f.name)).unwrap_or(false);
+    let present = parsed
+        .map(|c| c.kind.eq_ignore_ascii_case(&f.name))
+        .unwrap_or(false);
 
     // Inverts the whole test, including every child condition.
     if f.is_not_defined {
@@ -246,7 +266,12 @@ fn property_value(ics: &str, name: &str) -> Option<String> {
     for line in ics.split("\r\n").flat_map(|l| l.split('\n')) {
         let line = line.strip_suffix('\r').unwrap_or(line);
         let head = line.split(':').next().unwrap_or("");
-        let base = head.split(';').next().unwrap_or("").trim().to_ascii_uppercase();
+        let base = head
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_uppercase();
         if base == upper {
             return line.split_once(':').map(|(_, v)| v.to_string());
         }
@@ -385,7 +410,8 @@ RRULE:FREQ=WEEKLY;BYDAY=MO\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
     #[test]
     fn a_query_with_no_filter_element_parses_as_none() {
-        let q = format!(r#"<c:calendar-query {NS}><d:prop><d:getetag/></d:prop></c:calendar-query>"#);
+        let q =
+            format!(r#"<c:calendar-query {NS}><d:prop><d:getetag/></d:prop></c:calendar-query>"#);
         assert!(parse(&q).is_none());
     }
 }

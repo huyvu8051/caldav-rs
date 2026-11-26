@@ -44,8 +44,11 @@ fn unfold(src: &str) -> Vec<String> {
     out
 }
 
+/// A parsed content line: the property name, its parameters, and its value.
+type Line = (String, Vec<(String, String)>, String);
+
 /// `NAME;PARAM=V:value` -> (NAME, params, value)
-fn split_line(line: &str) -> Option<(String, Vec<(String, String)>, String)> {
+fn split_line(line: &str) -> Option<Line> {
     let colon = find_value_colon(line)?;
     let (head, value) = line.split_at(colon);
     let value = &value[1..];
@@ -53,7 +56,12 @@ fn split_line(line: &str) -> Option<(String, Vec<(String, String)>, String)> {
     let name = parts.next()?.trim().to_ascii_uppercase();
     let params = parts
         .filter_map(|p| p.split_once('='))
-        .map(|(k, v)| (k.trim().to_ascii_uppercase(), v.trim().trim_matches('"').to_string()))
+        .map(|(k, v)| {
+            (
+                k.trim().to_ascii_uppercase(),
+                v.trim().trim_matches('"').to_string(),
+            )
+        })
         .collect();
     Some((name, params, value.to_string()))
 }
@@ -88,12 +96,17 @@ pub fn parse(ics: &str) -> Option<Component> {
     let mut rrule_lines: Vec<String> = Vec::new();
 
     for line in &lines {
-        let Some((name, params, value)) = split_line(line) else { continue };
+        let Some((name, params, value)) = split_line(line) else {
+            continue;
+        };
         match name.as_str() {
-            "BEGIN" if matches!(value.as_str(), "VEVENT" | "VTODO" | "VJOURNAL") => {
-                if depth_kind.is_none() {
-                    depth_kind = Some(value.clone());
-                }
+            // Only the first component; the rest of a multi-component object
+            // are recurrence overrides sharing the master's UID.
+            "BEGIN"
+                if depth_kind.is_none()
+                    && matches!(value.as_str(), "VEVENT" | "VTODO" | "VJOURNAL") =>
+            {
+                depth_kind = Some(value.clone());
             }
             "END" if depth_kind.as_deref() == Some(value.as_str()) => break,
             _ if depth_kind.is_none() => continue,
@@ -142,7 +155,14 @@ pub fn parse(ics: &str) -> Option<Component> {
         })
     };
 
-    Some(Component { kind, uid, start, end, all_day, recurrence })
+    Some(Component {
+        kind,
+        uid,
+        start,
+        end,
+        all_day,
+        recurrence,
+    })
 }
 
 fn parse_datetime(value: &str, is_date: bool) -> Option<DateTime<Utc>> {
@@ -182,12 +202,11 @@ fn parse_duration(value: &str) -> Option<Duration> {
         } else {
             let n: i64 = num.parse().ok()?;
             num.clear();
-            total = total
-                + match c {
-                    'W' => Duration::weeks(n),
-                    'D' => Duration::days(n),
-                    _ => return None,
-                };
+            total += match c {
+                'W' => Duration::weeks(n),
+                'D' => Duration::days(n),
+                _ => return None,
+            };
         }
     }
     if let Some(t) = time_part {
@@ -197,13 +216,12 @@ fn parse_duration(value: &str) -> Option<Duration> {
             } else {
                 let n: i64 = num.parse().ok()?;
                 num.clear();
-                total = total
-                    + match c {
-                        'H' => Duration::hours(n),
-                        'M' => Duration::minutes(n),
-                        'S' => Duration::seconds(n),
-                        _ => return None,
-                    };
+                total += match c {
+                    'H' => Duration::hours(n),
+                    'M' => Duration::minutes(n),
+                    'S' => Duration::seconds(n),
+                    _ => return None,
+                };
             }
         }
     }
@@ -227,10 +245,12 @@ pub fn overlaps(c: &Component, from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
         None => start < to && end > from || (start == end && start >= from && start < to),
         Some(block) => {
             let span = end - start;
-            occurrences_in(block, from - span, to).into_iter().any(|occ| {
-                let occ_end = occ + span;
-                occ < to && occ_end > from || (span.is_zero() && occ >= from && occ < to)
-            })
+            occurrences_in(block, from - span, to)
+                .into_iter()
+                .any(|occ| {
+                    let occ_end = occ + span;
+                    occ < to && occ_end > from || (span.is_zero() && occ >= from && occ < to)
+                })
         }
     }
 }
@@ -243,8 +263,14 @@ fn occurrences_in(block: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Da
     let Ok(set) = rrule::RRuleSet::from_str(block) else {
         return Vec::new();
     };
-    let set = set.after(from.with_timezone(&rrule::Tz::UTC)).before(to.with_timezone(&rrule::Tz::UTC));
-    set.all(512).dates.into_iter().map(|d| d.with_timezone(&Utc)).collect()
+    let set = set
+        .after(from.with_timezone(&rrule::Tz::UTC))
+        .before(to.with_timezone(&rrule::Tz::UTC));
+    set.all(512)
+        .dates
+        .into_iter()
+        .map(|d| d.with_timezone(&Utc))
+        .collect()
 }
 
 #[cfg(test)]
@@ -273,7 +299,9 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
 SUMMARY:A very long\r\n  summary that wrapped\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         let lines = unfold(ics);
         assert!(
-            lines.iter().any(|l| l == "SUMMARY:A very long summary that wrapped"),
+            lines
+                .iter()
+                .any(|l| l == "SUMMARY:A very long summary that wrapped"),
             "{lines:?}"
         );
     }
@@ -331,11 +359,27 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
         let c = parse(SIMPLE).unwrap();
         // 09:00-10:00. A window starting exactly at 10:00 must not match --
         // using <= here is how a "today" view grows yesterday's last meeting.
-        assert!(!overlaps(&c, at("2026-11-25T10:00:00Z"), at("2026-11-25T11:00:00Z")));
-        assert!(overlaps(&c, at("2026-11-25T09:30:00Z"), at("2026-11-25T11:00:00Z")));
-        assert!(overlaps(&c, at("2026-11-25T08:00:00Z"), at("2026-11-25T09:30:00Z")));
+        assert!(!overlaps(
+            &c,
+            at("2026-11-25T10:00:00Z"),
+            at("2026-11-25T11:00:00Z")
+        ));
+        assert!(overlaps(
+            &c,
+            at("2026-11-25T09:30:00Z"),
+            at("2026-11-25T11:00:00Z")
+        ));
+        assert!(overlaps(
+            &c,
+            at("2026-11-25T08:00:00Z"),
+            at("2026-11-25T09:30:00Z")
+        ));
         // A window ending exactly when the event starts must not match.
-        assert!(!overlaps(&c, at("2026-11-25T08:00:00Z"), at("2026-11-25T09:00:00Z")));
+        assert!(!overlaps(
+            &c,
+            at("2026-11-25T08:00:00Z"),
+            at("2026-11-25T09:00:00Z")
+        ));
     }
 
     #[test]
@@ -346,9 +390,17 @@ RRULE:FREQ=WEEKLY;BYDAY=MO\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         let c = parse(ics).unwrap();
         assert!(c.recurrence.is_some());
         // The sixth Monday, nowhere near DTSTART.
-        assert!(overlaps(&c, at("2026-02-09T00:00:00Z"), at("2026-02-10T00:00:00Z")));
+        assert!(overlaps(
+            &c,
+            at("2026-02-09T00:00:00Z"),
+            at("2026-02-10T00:00:00Z")
+        ));
         // A Tuesday is not.
-        assert!(!overlaps(&c, at("2026-02-10T00:00:00Z"), at("2026-02-11T00:00:00Z")));
+        assert!(!overlaps(
+            &c,
+            at("2026-02-10T00:00:00Z"),
+            at("2026-02-11T00:00:00Z")
+        ));
     }
 
     #[test]
@@ -357,7 +409,15 @@ RRULE:FREQ=WEEKLY;BYDAY=MO\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 DTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\n\
 RRULE:FREQ=DAILY;COUNT=3\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         let c = parse(ics).unwrap();
-        assert!(overlaps(&c, at("2026-01-07T00:00:00Z"), at("2026-01-08T00:00:00Z")));
-        assert!(!overlaps(&c, at("2026-01-09T00:00:00Z"), at("2026-01-10T00:00:00Z")));
+        assert!(overlaps(
+            &c,
+            at("2026-01-07T00:00:00Z"),
+            at("2026-01-08T00:00:00Z")
+        ));
+        assert!(!overlaps(
+            &c,
+            at("2026-01-09T00:00:00Z"),
+            at("2026-01-10T00:00:00Z")
+        ));
     }
 }

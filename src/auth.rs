@@ -10,9 +10,14 @@ use axum::http::HeaderMap;
 use base64::Engine;
 
 pub async fn authenticate(state: &AppState, headers: &HeaderMap) -> Option<Principal> {
-    let raw = headers.get(axum::http::header::AUTHORIZATION)?.to_str().ok()?;
+    let raw = headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?;
     let encoded = raw.strip_prefix("Basic ")?;
-    let decoded = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()?;
     let pair = String::from_utf8(decoded).ok()?;
     let (user, password) = pair.split_once(':')?;
 
@@ -32,7 +37,9 @@ fn verify(password: &str, stored: &str) -> bool {
         // comparison is how a "temporary" plaintext path becomes permanent.
         return false;
     };
-    Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok()
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
 }
 
 pub fn hash_password(password: &str) -> String {

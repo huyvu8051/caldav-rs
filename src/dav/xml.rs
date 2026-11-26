@@ -28,7 +28,10 @@ pub struct PropName {
 
 impl PropName {
     pub fn new(ns: &str, local: &str) -> Self {
-        Self { ns: ns.to_string(), local: local.to_string() }
+        Self {
+            ns: ns.to_string(),
+            local: local.to_string(),
+        }
     }
     pub fn dav(local: &str) -> Self {
         Self::new(NS_DAV, local)
@@ -85,7 +88,11 @@ pub fn parse_propfind(body: &str) -> Result<PropfindBody, XmlError> {
                 }
             }
             Ok(Event::End(e)) => {
-                let (_, local) = split_qname(e.name().as_ref(), &reader, &quick_xml::events::BytesStart::new(""))?;
+                let (_, local) = split_qname(
+                    e.name().as_ref(),
+                    &reader,
+                    &quick_xml::events::BytesStart::new(""),
+                )?;
                 if local == "prop" {
                     in_prop = false;
                 }
@@ -123,7 +130,11 @@ pub fn parse_multiget(body: &str) -> Result<(Vec<PropName>, Vec<String>), XmlErr
                 }
             }
             Ok(Event::Text(t)) if in_href => {
-                hrefs.push(t.unescape().map_err(|e| XmlError::Parse(e.to_string()))?.into_owned());
+                hrefs.push(
+                    t.unescape()
+                        .map_err(|e| XmlError::Parse(e.to_string()))?
+                        .into_owned(),
+                );
             }
             Ok(Event::End(e)) => {
                 let name = e.name();
@@ -238,13 +249,15 @@ pub fn parse_sync_token_request(body: &str) -> Option<String> {
     let mut in_token = false;
     loop {
         match reader.read_event() {
-            Ok(Event::Start(e)) => {
-                if local_of(e.name().as_ref()) == "sync-token" {
-                    in_token = true;
-                }
+            Ok(Event::Start(e)) if local_of(e.name().as_ref()) == "sync-token" => {
+                in_token = true;
             }
             Ok(Event::Text(t)) if in_token => {
-                return t.unescape().ok().map(|c| c.into_owned()).filter(|s| !s.is_empty());
+                return t
+                    .unescape()
+                    .ok()
+                    .map(|c| c.into_owned())
+                    .filter(|s| !s.is_empty());
             }
             Ok(Event::End(_)) => in_token = false,
             Ok(Event::Eof) => return None,
@@ -281,7 +294,13 @@ pub struct Response {
 
 impl Response {
     pub fn new(href: impl Into<String>) -> Self {
-        Self { href: href.into(), found: vec![], missing: vec![], refused: vec![], status: None }
+        Self {
+            href: href.into(),
+            found: vec![],
+            missing: vec![],
+            refused: vec![],
+            status: None,
+        }
     }
     pub fn gone(href: impl Into<String>) -> Self {
         Self {
@@ -356,7 +375,10 @@ pub fn multistatus(responses: &[Response]) -> String {
 /// resyncs from scratch on every poll.
 pub fn multistatus_with_token(responses: &[Response], token: &str) -> String {
     let body = multistatus(responses);
-    let tail = format!("<D:sync-token>{}</D:sync-token></D:multistatus>", escape(token));
+    let tail = format!(
+        "<D:sync-token>{}</D:sync-token></D:multistatus>",
+        escape(token)
+    );
     body.replace("</D:multistatus>", &tail)
 }
 
@@ -420,7 +442,10 @@ mod tests {
     #[test]
     fn parses_the_clients_discovery_request() {
         let body = parse_propfind(RSDAV_PRINCIPAL_PROPFIND).unwrap();
-        assert_eq!(body, PropfindBody::Prop(vec![PropName::dav("current-user-principal")]));
+        assert_eq!(
+            body,
+            PropfindBody::Prop(vec![PropName::dav("current-user-principal")])
+        );
     }
 
     #[test]
@@ -451,8 +476,14 @@ mod tests {
             <d:href>/calendars/alice/work/b.ics</d:href>
         </c:calendar-multiget>"#;
         let (props, hrefs) = parse_multiget(xml).unwrap();
-        assert_eq!(props, vec![PropName::dav("getetag"), PropName::caldav("calendar-data")]);
-        assert_eq!(hrefs, vec!["/calendars/alice/work/a.ics", "/calendars/alice/work/b.ics"]);
+        assert_eq!(
+            props,
+            vec![PropName::dav("getetag"), PropName::caldav("calendar-data")]
+        );
+        assert_eq!(
+            hrefs,
+            vec!["/calendars/alice/work/a.ics", "/calendars/alice/work/b.ics"]
+        );
     }
 
     #[test]
@@ -460,7 +491,10 @@ mod tests {
         // Omitting them is the usual bug; some clients read a missing
         // propstat as a broken server rather than an absent property.
         let mut r = Response::new("/calendars/alice/");
-        r.set(PropName::dav("displayname"), PropValue::Text("Alice".into()));
+        r.set(
+            PropName::dav("displayname"),
+            PropValue::Text("Alice".into()),
+        );
         r.absent(PropName::caldav("calendar-timezone"));
         let xml = multistatus(&[r]);
 
@@ -472,7 +506,10 @@ mod tests {
     #[test]
     fn text_is_escaped_but_raw_is_not() {
         let mut r = Response::new("/c/");
-        r.set(PropName::dav("displayname"), PropValue::Text("A & B <x>".into()));
+        r.set(
+            PropName::dav("displayname"),
+            PropValue::Text("A & B <x>".into()),
+        );
         r.set(
             PropName::dav("resourcetype"),
             PropValue::Raw("<D:collection/><C:calendar/>".into()),

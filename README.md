@@ -146,6 +146,33 @@ source of wrong answers.
 `time-range` is half-open, per RFC 4791 9.9. Using `<=` instead is how a
 "today" view grows yesterday's last meeting.
 
+## Conformance
+
+`tests/conformance/run.py` runs Apple's CalDAVTester suites against a running
+server. The suites are Apache-2.0 and the harness is not usable: the repo was
+archived in 2024 and its `src/manager.py` is Python 2, `print "..."` and all.
+The test *files* are declarative, though -- method, URI, headers, body, named
+verification callbacks -- so this runs that subset directly.
+
+```sh
+git clone --depth 1 https://github.com/apple/ccs-caldavtester /tmp/cdt
+cargo run -- adduser alice hunter2 work
+BIND=127.0.0.1:8099 cargo run &
+python3 tests/conformance/run.py --tests /tmp/cdt --suite propfind.xml
+```
+
+Callbacks it does not implement are reported SKIPPED, never passed. A harness
+that counts "I could not check this" as green produces a result that means
+nothing -- and two of its own gaps looked exactly like server bugs before
+they were traced: variable capture (`$$name:`) read as a missing property,
+and tests declaring `user=""` for an anonymous request getting credentials
+attached anyway, which made the server look like it was skipping auth.
+
+It has already paid for itself: `DAV:propfind-finite-depth` was failing
+eleven tests. The server silently clamped `Depth: infinity` to 1, so a client
+that asked for a whole tree got one level and no indication of it. It now
+refuses with 403 and the condition, as RFC 4918 allows.
+
 ## Still missing
 
 - CardDAV, ACL, LOCK, scheduling (RFC 6638), sharing, free-busy

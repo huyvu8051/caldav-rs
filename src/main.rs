@@ -57,8 +57,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let addr: SocketAddr =
-        std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8099".into()).parse()?;
+    let addr: SocketAddr = std::env::var("BIND")
+        .unwrap_or_else(|_| "0.0.0.0:8099".into())
+        .parse()?;
     tracing::info!(%addr, "caldav-rs listening");
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, caldav_rs::router(AppState { store })).await?;
