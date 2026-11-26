@@ -36,8 +36,19 @@ use crate::AppState;
 
 /// Advertised on every response to OPTIONS. `calendar-access` is what makes a
 /// client try CalDAV at all; without it they treat the server as plain WebDAV.
+///
+/// Adding COPY and MOVE does not change this string, which is worth stating
+/// because the obvious guess is that it should. RFC 4918 18.1 defines class
+/// `1` as meeting every MUST in the document, and COPY and MOVE are in the
+/// document -- so the claim already covered them and was, until now, the
+/// optimistic part of this header rather than a description. Implementing
+/// them makes an existing claim true; it adds no token. The token that would
+/// be tempting is `2`, and `2` means LOCK, which this server still does not
+/// do. Advertising it would make clients take out locks the server then
+/// ignores, which is worse than not offering locking at all.
 pub const DAV_HEADER: &str = "1, 3, calendar-access";
-pub const ALLOW: &str = "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, REPORT, MKCALENDAR";
+pub const ALLOW: &str =
+    "OPTIONS, GET, HEAD, PUT, DELETE, COPY, MOVE, PROPFIND, PROPPATCH, REPORT, MKCALENDAR";
 
 pub async fn options() -> HttpResponse {
     HttpResponse::builder()
@@ -776,6 +787,302 @@ pub async fn delete(
         .await
         .map_err(internal)?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Which of the two transfer methods is running. They differ in exactly one
+/// place -- whether the source survives -- so they share a body rather than
+/// being two near-copies that drift apart at the next precondition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transfer {
+    Copy,
+    Move,
+}
+
+/// `COPY` (RFC 4918 9.8) and `MOVE` (9.9) of a calendar object.
+///
+/// Three independent questions get asked here and it matters that they stay
+/// independent, because clients send them in every combination:
+///
+///   * `Destination` -- where to. Absolute URL or path; another host is 502.
+///   * `Overwrite` -- may the destination be replaced. Default `T`.
+///   * `If-Match` / `If-None-Match` -- is the *source* still what the client
+///     last read. These name the request target, which for COPY and MOVE is
+///     the source (RFC 9110 13.1), so they are the same lost-update guard
+///     DELETE uses and not a second opinion about the destination.
+///
+/// Conflating the last two is the easy mistake: `Overwrite: F` and
+/// `If-None-Match: *` look like they ask the same thing, but one is about the
+/// destination and the other about the source, and a client that sends both
+/// means both.
+pub async fn copy_move(
+    State(state): State<AppState>,
+    req: Request<Body>,
+    op: Transfer,
+) -> Result<HttpResponse, HttpResponse> {
+    let user = match auth::authenticate(&state, req.headers()).await {
+        Some(u) => u,
+        None => return Err(unauthorized()),
+    };
+    // Neither method carries a body this server understands, so it is dropped
+    // rather than read into memory.
+    let (parts, _) = req.into_parts();
+    let source =
+        Resource::parse(parts.uri.path()).ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    if !props::may_access(&source, &user.username) {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
+
+    let Resource::Object {
+        cal: src_cal,
+        uri: src_uri,
+        ..
+    } = source
+    else {
+        // COPY and MOVE of a whole collection are NOT implemented, on purpose.
+        //
+        // RFC 4918 9.8.3 wants a collection COPY to be a depth-infinity walk
+        // reporting per-member failures in a 207, and MOVE of a calendar is
+        // worse than it looks: the change log is keyed by calendar_id and
+        // every client's sync token is a number inside that calendar, so
+        // moving one either rewrites history under those tokens or strands
+        // them silently. This server already refuses depth-infinity PROPFIND
+        // for the same family of reason, and a renamed calendar that quietly
+        // resyncs from scratch for every client is not an improvement on
+        // being told no.
+        //
+        // 501 rather than 405 or 403: the method exists here and works on
+        // objects. 405 tells a client to stop trying COPY and MOVE at all,
+        // and 403 reads as a permission problem it might retry as another
+        // user. 501 says what is actually true -- not implemented for this
+        // kind of resource.
+        return Err(
+            if matches!(
+                source,
+                Resource::Calendar { .. } | Resource::CalendarHome { .. }
+            ) {
+                StatusCode::NOT_IMPLEMENTED.into_response()
+            } else {
+                StatusCode::METHOD_NOT_ALLOWED.into_response()
+            },
+        );
+    };
+
+    let src_c = state
+        .store
+        .calendar(user.id, &src_cal)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    let src_obj = state
+        .store
+        .object(src_c.id, &src_uri)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+
+    let dest_path = destination(&parts.headers, &parts.uri)?;
+    // A path with no place in this server's layout has no parent collection
+    // for the resource to be created in, which is what 409 means here.
+    let dest = Resource::parse(&dest_path).ok_or_else(|| StatusCode::CONFLICT.into_response())?;
+    let Resource::Object {
+        user: dest_user,
+        cal: dest_cal,
+        uri: dest_uri,
+    } = dest
+    else {
+        // An object onto a collection. Not 409 -- the collection is there,
+        // the client simply asked for something this server will not do.
+        return Err(StatusCode::FORBIDDEN.into_response());
+    };
+    // Another principal's home. 403 rather than the 404 used for a *source*
+    // in someone else's space: the client wrote this path itself, so saying
+    // no discloses nothing it did not already know, and 403 is what RFC 4918
+    // 9.8.5 asks for when the destination may not be written.
+    if dest_user != user.username {
+        return Err(StatusCode::FORBIDDEN.into_response());
+    }
+    let dest_c = state
+        .store
+        .calendar(user.id, &dest_cal)
+        .await
+        .map_err(internal)?
+        // RFC 4918 9.8.5: a resource cannot be created at the destination
+        // until the collections above it exist. MKCALENDAR first.
+        .ok_or_else(|| StatusCode::CONFLICT.into_response())?;
+
+    // RFC 4918 9.9.5 names this explicitly for MOVE, and COPY onto itself is
+    // the same nonsense: it would delete the source to write it back.
+    if dest_c.id == src_c.id && dest_uri == src_uri {
+        return Err(StatusCode::FORBIDDEN.into_response());
+    }
+
+    let existing = state
+        .store
+        .object(dest_c.id, &dest_uri)
+        .await
+        .map_err(internal)?;
+    if existing.is_some() && !overwrite(&parts.headers) {
+        return Err(StatusCode::PRECONDITION_FAILED.into_response());
+    }
+
+    // CalDAV keys a calendar by UID as well as by URL, so the destination
+    // calendar must not already hold this UID somewhere else. Same check the
+    // PUT path makes, and the same reason: two hrefs claiming one event is a
+    // duplicate no client can reconcile.
+    if let Some(other) = state
+        .store
+        .object_with_uid(dest_c.id, &src_obj.uid, &dest_uri)
+        .await
+        .map_err(internal)?
+    {
+        // A MOVE within one calendar finds its own source holding the UID.
+        // That is not a conflict -- the source is about to stop existing.
+        // A COPY in the same position is a real one, and refusing it is the
+        // whole point: duplicating an event inside a calendar is exactly what
+        // `no-uid-conflict` exists to prevent.
+        let is_own_source = op == Transfer::Move && dest_c.id == src_c.id && other == src_uri;
+        if !is_own_source {
+            tracing::debug!(uid = %src_obj.uid, %other, "rejecting duplicate UID");
+            return Err(precondition(StatusCode::FORBIDDEN, "no-uid-conflict"));
+        }
+    }
+
+    check_preconditions(&parts.headers, Some(src_obj.etag.as_str()))?;
+
+    let (overwrote, etag) = match op {
+        Transfer::Copy => {
+            // The stored bounds and UID travel with the body rather than
+            // being re-parsed out of it: the source was validated when it was
+            // PUT, and a copy that disagreed with its original about when it
+            // happens would be a new bug with no way to notice it.
+            let etag = state
+                .store
+                .put_object(
+                    dest_c.id,
+                    &dest_uri,
+                    &src_obj.uid,
+                    &src_obj.ics,
+                    src_obj.first_start,
+                    src_obj.last_end,
+                )
+                .await
+                .map_err(internal)?;
+            (existing.is_some(), etag)
+        }
+        Transfer::Move => {
+            let overwrote = state
+                .store
+                .move_object(src_c.id, &src_uri, dest_c.id, &dest_uri)
+                .await
+                .map_err(internal)?
+                // It was there when we read it and is not now, so another
+                // request deleted it in between. Report it gone rather than
+                // manufacturing a destination copy of something that no
+                // longer exists.
+                .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+            (overwrote, src_obj.etag.clone())
+        }
+    };
+
+    // RFC 4918 9.8.5 and 9.9.4. The ETag is not required on either, but a
+    // client that gets it does not have to GET the destination back to learn
+    // the version it just created.
+    Ok(HttpResponse::builder()
+        .status(if overwrote {
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::CREATED
+        })
+        .header(header::ETAG, etag)
+        .body(Body::empty())
+        .unwrap())
+}
+
+/// `Overwrite` (RFC 4918 10.6). Absent means `T` -- replace.
+///
+/// Only a literal `F` refuses. Anything else is taken as the default, because
+/// the alternative is rejecting a request over a typo in a header whose two
+/// legal values are single letters.
+fn overwrite(headers: &HeaderMap) -> bool {
+    match headers.get("overwrite").and_then(|v| v.to_str().ok()) {
+        Some(v) => !v.trim().eq_ignore_ascii_case("F"),
+        None => true,
+    }
+}
+
+/// The `Destination` header (RFC 4918 10.3), reduced to a path on this server.
+///
+/// Both forms are in the wild -- an absolute URL and a bare path -- and a
+/// server that understands only one of them fails the other with a message
+/// about nothing in particular.
+fn destination(headers: &HeaderMap, uri: &axum::http::Uri) -> Result<String, HttpResponse> {
+    let raw = headers
+        .get("destination")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        // RFC 4918 10.3 makes the header mandatory on both methods. Guessing
+        // one is not an option: every guess is some other resource.
+        .ok_or_else(|| StatusCode::BAD_REQUEST.into_response())?;
+
+    if raw.starts_with('/') {
+        return Ok(strip_query(raw));
+    }
+    let Some((scheme, rest)) = raw.split_once("://") else {
+        return Err(StatusCode::BAD_REQUEST.into_response());
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return Err(StatusCode::BAD_REQUEST.into_response());
+    }
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+
+    let mine = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| uri.authority().map(|a| a.as_str()))
+        .unwrap_or("");
+    // An empty `mine` means the server cannot say what it is called -- a
+    // proxy dropped Host, or this is a synthetic request. It is taken as
+    // agreement rather than a refusal: rejecting every absolute Destination
+    // on the strength of a header the client never controlled would break
+    // the clients that send the more correct of the two forms.
+    if !mine.is_empty()
+        && normalise_authority(mine, scheme) != normalise_authority(authority, scheme)
+    {
+        // RFC 4918 9.8.5 and 9.9.4: 502 for a destination on another server.
+        // Copying it here anyway would park the resource at a URL the client
+        // did not ask for and will never look at.
+        return Err(StatusCode::BAD_GATEWAY.into_response());
+    }
+    Ok(strip_query(path))
+}
+
+/// Host and port for comparison: lowercased, userinfo dropped, and the
+/// scheme's default port removed so `example.com` and `example.com:80` are
+/// not read as two different servers.
+fn normalise_authority(authority: &str, scheme: &str) -> String {
+    let host = authority
+        .rsplit('@')
+        .next()
+        .unwrap_or(authority)
+        .to_ascii_lowercase();
+    let default_port = if scheme.eq_ignore_ascii_case("https") {
+        ":443"
+    } else {
+        ":80"
+    };
+    host.strip_suffix(default_port)
+        .unwrap_or(host.as_str())
+        .to_string()
+}
+
+/// A Destination names a resource, and this server's resources are paths.
+/// A query or fragment on one is not part of what it names.
+fn strip_query(path: &str) -> String {
+    path.split(['?', '#']).next().unwrap_or(path).to_string()
 }
 
 fn check_preconditions(headers: &HeaderMap, current: Option<&str>) -> Result<(), HttpResponse> {

@@ -2,7 +2,7 @@
 
 A CalDAV server. Postgres-backed, Rust, MIT/Apache-2.0.
 
-Discovery, read, write, filtering and incremental sync all work. 70 tests.
+Discovery, read, write, filtering and incremental sync all work. 107 tests.
 
 ```bash
 createdb caldav
@@ -134,6 +134,7 @@ that rather than fixed it.
 | `PROPFIND` | Depth 0/1 on root, principal, home, calendar, object |
 | `REPORT` | `calendar-query`, `calendar-multiget`, `sync-collection` |
 | `GET` / `PUT` / `DELETE` | with `If-Match` and `If-None-Match` |
+| `COPY` / `MOVE` | calendar objects only, with `Destination` and `Overwrite` |
 | `MKCALENDAR` / `PROPPATCH` | display name, colour, description, order |
 | Auth | HTTP Basic over argon2id |
 
@@ -189,8 +190,12 @@ suites' `<start>` setup blocks, so many REPORTs run against a calendar that
 was never populated; it defines ten CalDAVTester variables where the suites
 use about twenty, so unsubstituted URIs like `$taskspath1:/11.ics` go out
 literally; and it runs only the first `<request>` of each test. Another
-group is COPY, MOVE and RFC 6638 scheduling, which this server does not
-implement.
+group is RFC 6638 scheduling, which this server does not implement.
+
+That run predates COPY and MOVE and has not been repeated since, so the
+numbers above still describe a server without them. They are left as
+measured rather than adjusted by guesswork -- a conformance figure nobody
+re-ran is a claim, not a measurement.
 
 What is left is worth acting on, and it concentrates in three places:
 
@@ -249,6 +254,13 @@ now reads it and PUT is what refuses it.
 ## Still missing
 
 - CardDAV, ACL, LOCK, scheduling (RFC 6638), sharing, free-busy
+- COPY and MOVE of a whole *collection*. They work on objects; on a calendar
+  or a calendar home they answer 501. A collection COPY is RFC 4918's
+  depth-infinity walk reporting per-member failures in a 207, and a
+  collection MOVE is worse: the change log is keyed by calendar id and every
+  sync token is a number inside one calendar, so moving a calendar either
+  rewrites history beneath those tokens or strands them without saying so.
+  501 is the honest answer until that is designed rather than improvised.
 - `calendar-query` opens every object to evaluate its filter. The stored
   `first_start`/`last_end` could skip the obvious misses, but a recurring
   event's row cannot answer for its occurrences, so correctness came first

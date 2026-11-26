@@ -371,6 +371,159 @@ impl Store {
         Ok(())
     }
 
+    /// Moves an object to another href, in another calendar or the same one,
+    /// in a single transaction.
+    ///
+    /// Deliberately not `delete_object` followed by `put_object`. Those are
+    /// two transactions, and anything between them -- a crash, a dropped
+    /// connection, the second half rolling back -- leaves the object deleted
+    /// at the source and absent at the destination. A MOVE that destroyed the
+    /// event, and a quiet one: both committed transactions did exactly what
+    /// they were asked, and the change log is perfectly self-consistent about
+    /// an object that no longer exists anywhere. Nothing would report it.
+    ///
+    /// The counters are the other half of the same argument. Both change rows
+    /// carry one `home_seq`, and a move within a single calendar carries one
+    /// `sync_seq` as well, so a client's token is either below both or above
+    /// both. A token that could land *between* them would hand the client the
+    /// departure without the arrival -- and a client told an event was deleted
+    /// deletes it, then never hears about the href it moved to.
+    ///
+    /// `None` if the source has gone in the meantime. `Some(true)` if the
+    /// destination already existed and was replaced.
+    pub async fn move_object(
+        &self,
+        from_calendar_id: i64,
+        from_uri: &str,
+        to_calendar_id: i64,
+        to_uri: &str,
+    ) -> Result<Option<bool>> {
+        let mut tx = self.pool.begin().await?;
+
+        // FOR UPDATE: this row is read here and deleted below, and without the
+        // lock two concurrent moves of the same object both read it and both
+        // write a destination -- one event arriving at two hrefs.
+        let Some(src) = sqlx::query(
+            "SELECT uid, ics, etag, size, component, first_start, last_end
+             FROM calendar_object WHERE calendar_id = $1 AND uri = $2 FOR UPDATE",
+        )
+        .bind(from_calendar_id)
+        .bind(from_uri)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+
+        let existed: bool = sqlx::query(
+            "SELECT EXISTS (SELECT 1 FROM calendar_object WHERE calendar_id = $1 AND uri = $2)",
+        )
+        .bind(to_calendar_id)
+        .bind(to_uri)
+        .fetch_one(&mut *tx)
+        .await?
+        .get(0);
+
+        let (from_seq, to_seq) = if from_calendar_id == to_calendar_id {
+            // One calendar, one counter, both change rows -- see above.
+            let seq = bump_calendar(&mut tx, from_calendar_id).await?;
+            (seq, seq)
+        } else {
+            // Ascending id order, not source-then-destination. Two moves
+            // crossing in opposite directions between the same pair of
+            // calendars would otherwise each hold the row the other is
+            // waiting for, and Postgres resolves that by killing one of them.
+            let (lo, hi) = if from_calendar_id < to_calendar_id {
+                (from_calendar_id, to_calendar_id)
+            } else {
+                (to_calendar_id, from_calendar_id)
+            };
+            let lo_seq = bump_calendar(&mut tx, lo).await?;
+            let hi_seq = bump_calendar(&mut tx, hi).await?;
+            if from_calendar_id == lo {
+                (lo_seq, hi_seq)
+            } else {
+                (hi_seq, lo_seq)
+            }
+        };
+
+        // One home counter for the whole move. Both calendars belong to the
+        // same principal -- the handler refuses a destination in anyone
+        // else's home -- so one bump covers both ends.
+        let home_seq: i64 = sqlx::query(
+            "UPDATE principal SET sync_seq = sync_seq + 1
+             WHERE id = (SELECT principal_id FROM calendar WHERE id = $1)
+             RETURNING sync_seq",
+        )
+        .bind(from_calendar_id)
+        .fetch_one(&mut *tx)
+        .await?
+        .get("sync_seq");
+
+        sqlx::query("DELETE FROM calendar_object WHERE calendar_id = $1 AND uri = $2")
+            .bind(from_calendar_id)
+            .bind(from_uri)
+            .execute(&mut *tx)
+            .await?;
+
+        // The body moves verbatim, etag and parsed bounds included. Re-deriving
+        // them would be the same answer at best and a different one at worst,
+        // for an object stored before some parser change -- and a move is not
+        // an edit, so a client holding the old ETag must still match after it.
+        sqlx::query(
+            "INSERT INTO calendar_object
+               (calendar_id, uri, uid, ics, etag, size, component,
+                first_start, last_end, modified_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, now())
+             ON CONFLICT (calendar_id, uri) DO UPDATE SET
+               uid = EXCLUDED.uid, ics = EXCLUDED.ics, etag = EXCLUDED.etag,
+               size = EXCLUDED.size, component = EXCLUDED.component,
+               first_start = EXCLUDED.first_start, last_end = EXCLUDED.last_end,
+               modified_at = now()",
+        )
+        .bind(to_calendar_id)
+        .bind(to_uri)
+        .bind(src.get::<String, _>("uid"))
+        .bind(src.get::<String, _>("ics"))
+        .bind(src.get::<String, _>("etag"))
+        .bind(src.get::<i32, _>("size"))
+        .bind(src.get::<String, _>("component"))
+        .bind(src.get::<Option<DateTime<Utc>>, _>("first_start"))
+        .bind(src.get::<Option<DateTime<Utc>>, _>("last_end"))
+        .execute(&mut *tx)
+        .await?;
+
+        // The departure. As in `delete_object`, this row is the only remaining
+        // record that the source href ever held anything.
+        sqlx::query(
+            "INSERT INTO calendar_change (calendar_id, sync_seq, home_seq, uri, operation)
+             VALUES ($1,$2,$3,$4,3)",
+        )
+        .bind(from_calendar_id)
+        .bind(from_seq)
+        .bind(home_seq)
+        .bind(from_uri)
+        .execute(&mut *tx)
+        .await?;
+
+        // And the arrival, in the same transaction as the departure.
+        sqlx::query(
+            "INSERT INTO calendar_change (calendar_id, sync_seq, home_seq, uri, operation)
+             VALUES ($1,$2,$3,$4,$5)",
+        )
+        .bind(to_calendar_id)
+        .bind(to_seq)
+        .bind(home_seq)
+        .bind(to_uri)
+        .bind(if existed { 2i16 } else { 1i16 })
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(Some(existed))
+    }
+
     pub async fn delete_object(&self, calendar_id: i64, uri: &str) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
         let removed =
@@ -418,6 +571,24 @@ impl Store {
         tx.commit().await?;
         Ok(true)
     }
+}
+
+/// Takes the calendar's next `sync_seq`, inside a caller-owned transaction.
+///
+/// Free function rather than a method, because the point of it is to run on a
+/// transaction the caller is still holding -- a `&self` version taking the
+/// pool would start its own, which is the mistake this exists to avoid.
+async fn bump_calendar(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    calendar_id: i64,
+) -> Result<i64> {
+    Ok(
+        sqlx::query("UPDATE calendar SET sync_seq = sync_seq + 1 WHERE id = $1 RETURNING sync_seq")
+            .bind(calendar_id)
+            .fetch_one(&mut **tx)
+            .await?
+            .get("sync_seq"),
+    )
 }
 
 fn row_to_calendar(r: sqlx::postgres::PgRow) -> Calendar {
