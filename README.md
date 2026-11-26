@@ -156,6 +156,24 @@ source of wrong answers.
 `time-range` is half-open, per RFC 4791 9.9. Using `<=` instead is how a
 "today" view grows yesterday's last meeting.
 
+`<C:calendar-data>` honours its children (RFC 4791 9.6), which it previously
+did not: the element was recognised as a requested property and the whole
+stored object came back, so `<C:expand>`, `<C:limit-recurrence-set>` and a
+`<C:comp>` selection were parsed by the client, sent, and discarded on
+arrival. A phone asking for one month of a ten-year series still got the
+series. All four modifiers now apply — expansion into per-instance components
+with a `RECURRENCE-ID` and no recurrence rules, override limiting, partial
+retrieval, and `<C:limit-freebusy-set>`.
+
+This is the one place the server produces iCalendar text rather than
+returning what was stored, and the exception is deliberate: an expanded
+instance was never in the file, and a `<C:prop name="UID"/>` asks for fewer
+bytes than arrived, so there is nothing verbatim to send. Even then the text
+is built by filtering and rewriting the *original lines* rather than by
+printing the parsed struct, so an X- property or an odd parameter quoting
+survives. A request with no modifiers is still answered byte-for-byte from
+the store, which is the case every client actually hits.
+
 The free-busy merge uses `<=` and is not a counterexample to that: the two
 comparisons answer different questions. *Selection* asks whether an event
 touches a window, and an event ending exactly as the window opens does not —
@@ -284,9 +302,19 @@ now reads it and PUT is what refuses it.
   event's row cannot answer for its occurrences, so correctness came first
   and that optimisation waits for a measurement saying it is needed.
 - Timezones: `DTSTART;TZID=…` is read as if UTC. Wrong by at most the offset,
-  and only used to *index*, never as a value shown to anyone — but a
-  `time-range` straddling midnight in a far-off zone can misplace an event by
-  a day. VTIMEZONE parsing is the fix.
+  and only used to *index*, never as a value shown to anyone — with one new
+  exception. `<C:expand>` writes the instance times it computes into the
+  response, so for a `TZID`-qualified series the offset now reaches a client
+  rather than stopping at the index. A floating or `VALUE=DATE` `DTSTART` is
+  pinned to UTC before expanding, because the recurrence crate would
+  otherwise read it in the *server's* local time and shift the whole series
+  by a day. VTIMEZONE parsing is still the real fix.
+- A VFREEBUSY cannot be stored: `ical::parse` indexes a row on its first
+  VEVENT, VTODO or VJOURNAL and finds none, so PUT refuses the object.
+  `<C:limit-freebusy-set>` is implemented and unit-tested against `render`
+  anyway, so it is correct the day that changes — but it has nothing to act
+  on over HTTP today, and `tests/calendar_data.rs` pins the refusal so the
+  gap is visible rather than assumed.
 
 ## Licence and provenance
 
