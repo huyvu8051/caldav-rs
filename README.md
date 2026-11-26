@@ -294,6 +294,12 @@ UID, which conflated "cannot be stored" with "cannot be read" -- a filter
 that says nothing about UID should not be defeated by its absence. The parser
 now reads it and PUT is what refuses it.
 
+## Working on this
+
+See CLAUDE.md. The short version: do not benchmark unless something is
+actually slow, and do not report a fix without running the thing that proves
+it.
+
 ## Still missing
 
 - CardDAV, ACL, LOCK, scheduling (RFC 6638), sharing
