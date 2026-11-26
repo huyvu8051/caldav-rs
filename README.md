@@ -19,6 +19,36 @@ a server quietly writes into whatever happens to be listening.
 
 There is no account until `adduser` makes one. Nothing is seeded.
 
+### Against the cluster's shared Postgres
+
+The role and database live in `infra`'s `postgres-shared` CNPG cluster, named
+`caldav` for the namespace, `databaseReclaimPolicy: retain`.
+
+```bash
+kubectl port-forward -n postgres-shared svc/shared-rw 55999:5432 &
+PW=$(kubectl get secret caldav-role -n postgres-shared -o jsonpath='{.data.password}' | base64 -d)
+export DATABASE_URL="postgres://caldav:$PW@127.0.0.1:55999/caldav?sslmode=disable"
+```
+
+Two things that cost an hour the first time:
+
+**Check the port-forward actually bound.** `kubectl port-forward` prints its
+failure and keeps running, so a port already in use leaves you talking to
+whatever else is on it. The first attempt here hit a local Homebrew Postgres
+14 on the chosen port and reported `role "caldav" does not exist` -- a true
+statement about the wrong server, and one that would have sent anyone
+debugging CNPG for an afternoon. Grep the log for `Forwarding from`, and ask
+the server what it is:
+
+```bash
+psql ... -c 'SELECT version()'      # expect PostgreSQL 16, not 14
+```
+
+**Do not point `cargo test` at the shared cluster.** The harness creates and
+drops a schema per test, around 70 per run, in a database that sits beside
+paying-customer data. Tests belong against a local or throwaway Postgres;
+the cluster is for running the server, not for testing it.
+
 ## Why this exists
 
 The two established open-source CalDAV servers were measured before writing
