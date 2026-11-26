@@ -529,6 +529,72 @@ pub fn validate_object(cal: &Component) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The whole extent of an object: the earliest instant any part of it starts,
+/// and the latest any part of it ends.
+///
+/// `None` for the end means *unbounded* -- an RRULE with no COUNT and no
+/// UNTIL runs forever, and the honest row says so rather than recording the
+/// first occurrence's end and quietly claiming the series stops there.
+///
+/// Every component is considered, not just the master. An override moved to
+/// another month is still part of this resource, and a horizon taken from
+/// the master alone would exclude the object from the very range the override
+/// lives in.
+pub fn horizon(cal: &Component) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
+    let mut first: Option<DateTime<Utc>> = None;
+    let mut last: Option<DateTime<Utc>> = None;
+    let mut unbounded = false;
+
+    for c in &cal.children {
+        if c.kind.eq_ignore_ascii_case("VTIMEZONE") {
+            continue;
+        }
+        if let Some(s) = c.start {
+            first = Some(first.map_or(s, |f| f.min(s)));
+        }
+        let own_end = c.end.or(c.start);
+
+        match &c.recurrence {
+            None => {
+                if let Some(e) = own_end {
+                    last = Some(last.map_or(e, |l: DateTime<Utc>| l.max(e)));
+                }
+            }
+            Some(block) => {
+                let span = match (c.start, c.end) {
+                    (Some(s), Some(e)) => e - s,
+                    _ => Duration::zero(),
+                };
+                match rule_end(block) {
+                    Some(end) => {
+                        let e = end + span;
+                        last = Some(last.map_or(e, |l: DateTime<Utc>| l.max(e)));
+                    }
+                    None => unbounded = true,
+                }
+            }
+        }
+    }
+
+    (first, if unbounded { None } else { last })
+}
+
+/// The start of a rule's final occurrence, or `None` if it has none.
+fn rule_end(block: &str) -> Option<DateTime<Utc>> {
+    use std::str::FromStr;
+    let set = rrule::RRuleSet::from_str(block).ok()?;
+    // A bounded rule is bounded by COUNT or UNTIL, and either way the engine
+    // stops on its own. The limit is a backstop against a rule that is
+    // bounded only in principle -- COUNT=100000 is legal.
+    let result = set.all(4096);
+    if result.limited {
+        // The engine stopped because it hit the ceiling, not because the rule
+        // ran out. Treating that as the end would cut the series short.
+        return None;
+    }
+    result.dates.last().map(|d| d.with_timezone(&Utc))
+}
+
 /// Does this component overlap `[from, to)`, by the rule for its kind?
 ///
 /// RFC 4791 9.9 is not one rule but several, and the differences are not
@@ -2032,5 +2098,52 @@ EXDATE;TZID=Europe/Zurich:20260106T090000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
             "the 6th was excluded: {out}"
         );
         assert!(out.contains("DTSTART:20260107T080000Z"), "{out}");
+    }
+
+    #[test]
+    fn an_unbounded_rule_has_no_recorded_end() {
+        // NULL rather than a date. Any date would be a claim that the series
+        // stops there, and a query past it would skip the object.
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:w\r\n\
+DTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\n\
+RRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let (first, last) = horizon(&parse_calendar(ics).unwrap());
+        assert_eq!(first.unwrap().to_rfc3339(), "2026-01-05T09:00:00+00:00");
+        assert_eq!(last, None, "an unbounded rule must record no end");
+    }
+
+    #[test]
+    fn a_bounded_rule_reaches_its_last_occurrence() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:w\r\n\
+DTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\n\
+RRULE:FREQ=WEEKLY;COUNT=4\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let (_, last) = horizon(&parse_calendar(ics).unwrap());
+        // Four Mondays from 5 January is the 26th, ending at 10:00.
+        assert_eq!(last.unwrap().to_rfc3339(), "2026-01-26T10:00:00+00:00");
+    }
+
+    #[test]
+    fn an_override_outside_the_master_widens_the_extent() {
+        // A single instance moved to June. The master's own dates say
+        // January, and a horizon taken from it alone would skip this object
+        // for exactly the query that should find it.
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:m\r\n\
+DTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\n\
+RRULE:FREQ=WEEKLY;COUNT=2\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:m\r\nRECURRENCE-ID:20260112T090000Z\r\n\
+DTSTART:20260615T090000Z\r\nDTEND:20260615T100000Z\r\nEND:VEVENT\r\n\
+END:VCALENDAR\r\n";
+        let (_, last) = horizon(&parse_calendar(ics).unwrap());
+        assert_eq!(last.unwrap().to_rfc3339(), "2026-06-15T10:00:00+00:00");
+    }
+
+    #[test]
+    fn a_dateless_task_has_no_extent_at_all() {
+        // RFC 4791 9.9 puts a VTODO with no dates in *every* range. Recording
+        // bounds for it would be inventing them, and the query would then
+        // skip it from ranges it belongs to.
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:t\r\n\
+SUMMARY:Someday\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        assert_eq!(horizon(&parse_calendar(ics).unwrap()), (None, None));
     }
 }

@@ -211,15 +211,25 @@ impl Store {
     /// Writes the object and appends to the change log in one transaction, so
     /// an object can never exist without the sync-collection entry that tells
     /// clients about it.
+    /// The bounds are derived here rather than passed in.
+    ///
+    /// They used to be a parameter, and the row was marked trustworthy
+    /// whatever arrived -- so a caller that handed over the master
+    /// component's own dates, instead of the whole object's extent, produced
+    /// a row that looked authoritative and said a weekly meeting ends after
+    /// its first occurrence. Queries then skipped it from every later week.
+    /// Computing them from the body that is being stored makes the two
+    /// impossible to disagree.
     pub async fn put_object(
         &self,
         calendar_id: i64,
         uri: &str,
         uid: &str,
         ics: &str,
-        first_start: Option<DateTime<Utc>>,
-        last_end: Option<DateTime<Utc>>,
     ) -> Result<String> {
+        let (first_start, last_end) = crate::ical::parse_calendar(ics)
+            .map(|c| crate::ical::horizon(&c))
+            .unwrap_or((None, None));
         let etag = etag_for(ics);
         let mut tx = self.pool.begin().await?;
 
@@ -253,12 +263,14 @@ impl Store {
 
         sqlx::query(
             "INSERT INTO calendar_object
-               (calendar_id, uri, uid, ics, etag, size, first_start, last_end, modified_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now())
+               (calendar_id, uri, uid, ics, etag, size, first_start, last_end,
+                horizon_known, modified_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8, true, now())
              ON CONFLICT (calendar_id, uri) DO UPDATE SET
                uid = EXCLUDED.uid, ics = EXCLUDED.ics, etag = EXCLUDED.etag,
                size = EXCLUDED.size, first_start = EXCLUDED.first_start,
-               last_end = EXCLUDED.last_end, modified_at = now()",
+               last_end = EXCLUDED.last_end, horizon_known = true,
+               modified_at = now()",
         )
         .bind(calendar_id)
         .bind(uri)
@@ -339,6 +351,36 @@ impl Store {
             .into_iter()
             .map(|r| (r.get("uri"), r.get("operation")))
             .collect())
+    }
+
+    /// Objects whose recorded extent could overlap `[from, to)`.
+    ///
+    /// The comparison is deliberately generous in both directions. A NULL
+    /// bound means unknown or unbounded, and a row with one is always
+    /// returned -- being handed an object that turns out not to match costs a
+    /// parse, while skipping one that does is a wrong answer. `horizon_known`
+    /// excludes rows written before the extent meant what it means now.
+    pub async fn objects_overlapping(
+        &self,
+        calendar_id: i64,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<CalendarObject>> {
+        let rows = sqlx::query(
+            "SELECT uri, uid, ics, etag, size, component, first_start, last_end, modified_at
+             FROM calendar_object
+             WHERE calendar_id = $1
+               AND (NOT horizon_known
+                    OR ((last_end IS NULL OR last_end > $2)
+                        AND (first_start IS NULL OR first_start < $3)))
+             ORDER BY uri",
+        )
+        .bind(calendar_id)
+        .bind(from)
+        .bind(to)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(row_to_object).collect())
     }
 
     /// Every object with its body. Used by calendar-query, which has to look

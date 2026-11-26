@@ -92,3 +92,22 @@ CREATE INDEX IF NOT EXISTS calendar_change_seq_idx ON calendar_change (calendar_
 ALTER TABLE principal ADD COLUMN IF NOT EXISTS sync_seq bigint NOT NULL DEFAULT 1;
 ALTER TABLE calendar_change ADD COLUMN IF NOT EXISTS home_seq bigint NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS calendar_change_home_idx ON calendar_change (home_seq);
+
+-- Pre-filtering a calendar-query by the indexed extent, rather than opening
+-- every object to find out.
+--
+-- `last_end` already existed, but it recorded the master component's end,
+-- which for a recurring event is the end of its *first* occurrence. Skipping
+-- on that would drop a weekly meeting from every query after its first week.
+-- It now holds the end of the last occurrence, and NULL means the series is
+-- unbounded -- an RRULE with no COUNT and no UNTIL genuinely has no end, and
+-- a row claiming one would be lying.
+--
+-- `horizon_known` exists because rows written before this change still carry
+-- the old meaning, and nothing can recompute them without re-parsing every
+-- object. FALSE means "this row's extent cannot be trusted", and the
+-- pre-filter leaves those alone. New writes set it TRUE. A row that is never
+-- rewritten is never skipped, which is slow and correct rather than fast and
+-- wrong.
+ALTER TABLE calendar_object
+    ADD COLUMN IF NOT EXISTS horizon_known boolean NOT NULL DEFAULT false;

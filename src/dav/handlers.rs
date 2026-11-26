@@ -394,12 +394,6 @@ pub async fn report(
             if requested.is_empty() {
                 requested.push(PropName::dav("getetag"));
             }
-            // Every object has to be opened to evaluate the filter, because
-            // the conditions reach inside the iCalendar. The denormalised
-            // bounds on the row could pre-filter the obvious misses, but a
-            // recurring event's row cannot answer for its occurrences, so
-            // correctness comes first and that optimisation waits for a
-            // measurement that says it is needed.
             // A calendar-query without a filter is not a query. Returning
             // everything would be a plausible-looking answer to a request
             // the client got wrong.
@@ -408,9 +402,28 @@ pub async fn report(
             if let Err(condition) = super::filter::validate(&filter) {
                 return Err(precondition(StatusCode::FORBIDDEN, condition));
             }
-            let filter = Some(filter);
 
-            let objects = state.store.all_objects(cal.id).await.map_err(internal)?;
+            // Objects still have to be opened to evaluate the filter -- the
+            // conditions reach inside the iCalendar -- but not all of them.
+            // When the filter carries a time-range that every match must
+            // intersect, the extent recorded on the row answers for the
+            // obvious misses without a parse.
+            //
+            // This is only sound because the row now records the extent of
+            // the *whole* object, recurrences included, and says NULL rather
+            // than guessing when a rule is unbounded. Against the old meaning
+            // -- the master component's own end -- it would have dropped every
+            // recurring event from every query after its first occurrence.
+            let ranges = super::filter::required_ranges(&filter);
+            let objects = match narrowest(&ranges) {
+                Some((from, to)) => state
+                    .store
+                    .objects_overlapping(cal.id, from, to)
+                    .await
+                    .map_err(internal)?,
+                None => state.store.all_objects(cal.id).await.map_err(internal)?,
+            };
+            let filter = Some(filter);
             for o in &objects {
                 if let Some(f) = &filter {
                     let parsed = crate::ical::parse_calendar(&o.ics);
@@ -621,6 +634,20 @@ async fn home_sync(
 /// the whole stored object came back, so `<C:expand>` and a `<C:comp>`
 /// selection were parsed by the client, sent, and silently discarded here --
 /// a request that looks answered and is not.
+/// The tightest window the collected ranges allow.
+///
+/// Every range is a condition the object must satisfy, so intersecting them
+/// is sound: the latest start and the earliest end. An empty intersection
+/// means the filter cannot match anything, and the query answers nothing --
+/// correctly, and without reading a row.
+fn narrowest(
+    ranges: &[super::filter::TimeRange],
+) -> Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> {
+    let mut iter = ranges.iter().map(|r| r.bounds());
+    let first = iter.next()?;
+    Some(iter.fold(first, |(a, b), (c, d)| (a.max(c), b.min(d))))
+}
+
 fn fill_object_full(
     res: &mut Response,
     requested: &[PropName],
@@ -807,7 +834,7 @@ pub async fn put(
 
     let etag = state
         .store
-        .put_object(c.id, &uri, &parsed.uid, &ics, parsed.start, parsed.end)
+        .put_object(c.id, &uri, &parsed.uid, &ics)
         .await
         .map_err(internal)?;
 
@@ -1022,20 +1049,14 @@ pub async fn copy_move(
 
     let (overwrote, etag) = match op {
         Transfer::Copy => {
-            // The stored bounds and UID travel with the body rather than
-            // being re-parsed out of it: the source was validated when it was
-            // PUT, and a copy that disagreed with its original about when it
-            // happens would be a new bug with no way to notice it.
+            // The UID travels with the body rather than being re-parsed out
+            // of it: the source was validated when it was PUT. The bounds are
+            // no longer carried across, because they are derived from the
+            // body inside put_object now, and a copy deriving them from the
+            // same bytes cannot disagree with its original.
             let etag = state
                 .store
-                .put_object(
-                    dest_c.id,
-                    &dest_uri,
-                    &src_obj.uid,
-                    &src_obj.ics,
-                    src_obj.first_start,
-                    src_obj.last_end,
-                )
+                .put_object(dest_c.id, &dest_uri, &src_obj.uid, &src_obj.ics)
                 .await
                 .map_err(internal)?;
             (existing.is_some(), etag)

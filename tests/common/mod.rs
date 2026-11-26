@@ -146,7 +146,7 @@ pub async fn app() -> TestDb {
         .await
         .unwrap();
     store
-        .put_object(cid, "ev1.ics", "ev1", SEED_ICS, None, None)
+        .put_object(cid, "ev1.ics", "ev1", SEED_ICS)
         .await
         .unwrap();
     store

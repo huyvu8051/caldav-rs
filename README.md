@@ -304,10 +304,6 @@ now reads it and PUT is what refuses it.
   sync token is a number inside one calendar, so moving a calendar either
   rewrites history beneath those tokens or strands them without saying so.
   501 is the honest answer until that is designed rather than improvised.
-- `calendar-query` opens every object to evaluate its filter. The stored
-  `first_start`/`last_end` could skip the obvious misses, but a recurring
-  event's row cannot answer for its occurrences, so correctness came first
-  and that optimisation waits for a measurement saying it is needed.
 - Timezones for a TZID that is neither an IANA name nor defined by a
   VTIMEZONE in the object itself. There is nothing to resolve it with, so it
   is read as UTC -- wrong by an offset, which beats losing the event over a

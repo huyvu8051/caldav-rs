@@ -303,6 +303,50 @@ fn check_comp(f: &CompFilter) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The time-ranges an object must intersect to have any chance of matching.
+///
+/// Used to skip objects before opening them, so the rule is one-sided: every
+/// range returned must be a *necessary* condition, and anything uncertain is
+/// left out. Returning nothing is always safe and means "open everything",
+/// which is what this did before it existed.
+///
+/// Three things are deliberately not collected:
+///
+///   `is-not-defined` subtrees, because the conditions inside an absence test
+///   are never evaluated -- an object matches by *not* having the component,
+///   and its own dates say nothing about that.
+///
+///   VALARM ranges, because an alarm fires relative to its parent and usually
+///   before it. `TRIGGER:-P1W` puts the alarm a week outside the event's own
+///   extent, so an event far from the range can still match through it.
+///
+///   prop-filter ranges, because they test one property's instant --
+///   COMPLETED, CREATED -- which is unrelated to the extent indexed on the
+///   row.
+pub fn required_ranges(root: &CompFilter) -> Vec<TimeRange> {
+    let mut out = Vec::new();
+    collect_ranges(root, &mut out);
+    out
+}
+
+fn collect_ranges(f: &CompFilter, out: &mut Vec<TimeRange>) {
+    if f.is_not_defined {
+        return;
+    }
+    // Only the components whose extent the row actually records.
+    if matches!(
+        f.name.to_ascii_uppercase().as_str(),
+        "VEVENT" | "VTODO" | "VJOURNAL" | "VFREEBUSY"
+    ) {
+        if let Some(tr) = f.time_range {
+            out.push(tr);
+        }
+    }
+    for sub in &f.comps {
+        collect_ranges(sub, out);
+    }
+}
+
 /// Does this object pass the filter?
 ///
 /// `calendar` is the whole object as a tree -- `ical::parse_calendar` -- not
