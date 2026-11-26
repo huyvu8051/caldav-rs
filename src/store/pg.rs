@@ -13,6 +13,11 @@ pub struct Store {
     pool: PgPool,
 }
 
+/// Arbitrary but fixed: an advisory lock is only ever compared for equality,
+/// and a value nobody else in this database would pick keeps it from colliding
+/// with another application sharing the cluster.
+const MIGRATION_LOCK: i64 = 0x4341_4C44_4156_0001;
+
 impl Store {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
@@ -20,10 +25,19 @@ impl Store {
 
     pub async fn migrate(&self) -> Result<()> {
         let sql = include_str!("../../migrations/0001_init.sql");
-        // Split on blank-line-separated statements is fragile; run the file as
-        // one batch instead. Postgres accepts multiple statements per Execute
-        // when they are not prepared.
-        sqlx::raw_sql(sql).execute(&self.pool).await?;
+        let mut tx = self.pool.begin().await?;
+        // Both replicas run this at startup, and `CREATE TABLE IF NOT EXISTS`
+        // does not make the loser wait -- Postgres resolves the race by
+        // failing one of them on a duplicate pg_type entry. The lock is held
+        // for the transaction and released when it ends, including on error.
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(MIGRATION_LOCK)
+            .execute(&mut *tx)
+            .await?;
+        // Splitting on blank lines is fragile; run the file as one batch.
+        // Postgres accepts multiple statements per Execute when unprepared.
+        sqlx::raw_sql(sql).execute(&mut *tx).await?;
+        tx.commit().await?;
         Ok(())
     }
 

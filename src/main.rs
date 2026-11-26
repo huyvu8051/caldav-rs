@@ -23,7 +23,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&database_url)
         .await?;
     let store = Store::new(pool);
-    store.migrate().await.ok();
+    // Not `.ok()`. A migration that fails leaves a server running against a
+    // schema that is missing or half-built, and the first symptom is a 500 on
+    // a request rather than a line in the startup log.
+    store.migrate().await?;
 
     // `caldav-rs adduser <name> <password> [calendar]` -- without this there
     // is no way to create an account outside the test harness, which is a
@@ -38,22 +41,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let calendar = rest.first().map(String::as_str).unwrap_or("personal");
         store.create_calendar(id, calendar, calendar, None).await?;
         println!("created {username} with calendar /calendars/{username}/{calendar}/");
-        return Ok(());
-    }
-
-    // `caldav-rs adduser <name> <password> [calendar]` -- without this there
-    // is no way to create an account outside the test harness, which makes a
-    // server nobody can log in to.
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("adduser") {
-        let [_, username, password, rest @ ..] = args.as_slice() else {
-            return Err("usage: caldav-rs adduser <username> <password> [calendar-name]".into());
-        };
-        let hash = caldav_rs::auth::hash_password(password);
-        let id = store.create_principal(username, username, &hash).await?;
-        let calendar = rest.first().map(String::as_str).unwrap_or("personal");
-        store.create_calendar(id, calendar, calendar, None).await?;
-        println!("created {username}, calendar at /calendars/{username}/{calendar}/");
         return Ok(());
     }
 
