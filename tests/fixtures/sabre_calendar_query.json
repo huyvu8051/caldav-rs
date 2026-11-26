@@ -1,0 +1,530 @@
+[
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob1-1\nSUMMARY:hi\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob1/filter1"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob1-1\nSUMMARY:hi\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob1/filter2"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob1-1\nSUMMARY:hi\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:is-not-defined/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob1/filter3"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob1-1\nSUMMARY:hi\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:is-not-defined/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob1/filter4"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob1-1\nSUMMARY:hi\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob1/filter5"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob2-1\nSUMMARY:hi\nBEGIN:VALARM\nUID:ported-blob2-2\nACTION:DISPLAY\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob2/filter5"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob1-1\nSUMMARY:hi\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"SUMMARY\"></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob1/filter6"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob1-1\nSUMMARY:hi\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"DESCRIPTION\"></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob1/filter7"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob1-1\nSUMMARY:hi\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"SUMMARY\"><C:is-not-defined/></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob1/filter8"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob1-1\nSUMMARY:hi\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"DESCRIPTION\"><C:is-not-defined/></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob1/filter9"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob2-1\nSUMMARY:hi\nBEGIN:VALARM\nUID:ported-blob2-2\nACTION:DISPLAY\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"SUMMARY\"></C:prop-filter><C:comp-filter name=\"VALARM\"></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob2/filter10"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob3-1\nSUMMARY:hi\nDTSTART;VALUE=DATE:20110704\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"DTSTART\"><C:param-filter name=\"VALUE\"></C:param-filter></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob3/filter11"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob3-1\nSUMMARY:hi\nDTSTART;VALUE=DATE:20110704\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"DTSTART\"><C:param-filter name=\"TZID\"></C:param-filter></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob3/filter12"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob3-1\nSUMMARY:hi\nDTSTART;VALUE=DATE:20110704\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"DTSTART\"><C:param-filter name=\"VALUE\"><C:is-not-defined/></C:param-filter></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob3/filter13"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob3-1\nSUMMARY:hi\nDTSTART;VALUE=DATE:20110704\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"DTSTART\"><C:param-filter name=\"TZID\"><C:is-not-defined/></C:param-filter></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob3/filter14"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob3-1\nSUMMARY:hi\nDTSTART;VALUE=DATE:20110704\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"DTSTART\"><C:param-filter name=\"VALUE\"><C:text-match collation=\"i;ascii-casemap\">dAtE</C:text-match></C:param-filter></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob3/filter15"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob3-1\nSUMMARY:hi\nDTSTART;VALUE=DATE:20110704\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"DTSTART\"><C:param-filter name=\"VALUE\"><C:text-match collation=\"i;octet\">dAtE</C:text-match></C:param-filter></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob3/filter16"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob3-1\nSUMMARY:hi\nDTSTART;VALUE=DATE:20110704\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"DTSTART\"><C:param-filter name=\"VALUE\"><C:text-match collation=\"i;ascii-casemap\" negate-condition=\"yes\">dAtE</C:text-match></C:param-filter></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob3/filter17"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob3-1\nSUMMARY:hi\nDTSTART;VALUE=DATE:20110704\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"DTSTART\"><C:param-filter name=\"VALUE\"><C:text-match collation=\"i;octet\" negate-condition=\"yes\">dAtE</C:text-match></C:param-filter></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob3/filter18"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob2-1\nSUMMARY:hi\nBEGIN:VALARM\nUID:ported-blob2-2\nACTION:DISPLAY\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:prop-filter name=\"action\"><C:text-match collation=\"i;ascii-casemap\">display</C:text-match></C:prop-filter></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob2/filter19"
+ },
+ {
+  "ical": "BEGIN:VCARD\nVERSION:3.0\nFN:Evert\nEND:VCARD",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": null,
+  "source": "blob4/filter1"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob5-1\nDTSTART:20110101T120000Z\nDTEND:20110102T120000Z\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range start=\"20110101T100000Z\" end=\"20110101T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob5/filter20"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob6-1\nDTSTART:20110101T120000Z\nDURATION:PT5H\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range start=\"20110101T100000Z\" end=\"20110101T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob6/filter20"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob7-1\nDTSTART;VALUE=DATE:20110101\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range start=\"20110101T100000Z\" end=\"20110101T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob7/filter20"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob8-1\nDTSTART:20110101T120000Z\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range start=\"20110101T100000Z\" end=\"20110101T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob8/filter20"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob5-1\nDTSTART:20110101T120000Z\nDTEND:20110102T120000Z\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range start=\"20110101T100000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob5/filter21"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob5-1\nDTSTART:20110101T120000Z\nDTEND:20110102T120000Z\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range end=\"20110101T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob5/filter22"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob5-1\nDTSTART:20110101T120000Z\nDTEND:20110102T120000Z\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range start=\"20110201T100000Z\" end=\"20110201T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob5/filter23"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob6-1\nDTSTART:20110101T120000Z\nDURATION:PT5H\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range start=\"20110201T100000Z\" end=\"20110201T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob6/filter23"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob7-1\nDTSTART;VALUE=DATE:20110101\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range start=\"20110201T100000Z\" end=\"20110201T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob7/filter23"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob8-1\nDTSTART:20110101T120000Z\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range start=\"20110201T100000Z\" end=\"20110201T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob8/filter23"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob9-1\nDTSTART:20110101T120000Z\nDURATION:PT1H\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110101T124500Z\" end=\"20110101T131500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob9/filter24"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob9-1\nDTSTART:20110101T120000Z\nDURATION:PT1H\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110201T100000Z\" end=\"20110201T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob9/filter25"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob9-1\nDTSTART:20110101T120000Z\nDURATION:PT1H\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob9/filter26"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob10-1\nDTSTART:20110101T120000Z\nDUE:20110101T130000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110101T124500Z\" end=\"20110101T131500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob10/filter24"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob10-1\nDTSTART:20110101T120000Z\nDUE:20110101T130000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110201T100000Z\" end=\"20110201T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob10/filter25"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob10-1\nDTSTART:20110101T120000Z\nDUE:20110101T130000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob10/filter26"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob11-1\nDTSTART:20110101T120000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110101T124500Z\" end=\"20110101T131500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob11/filter24"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob11-1\nDTSTART:20110101T120000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110201T100000Z\" end=\"20110201T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob11/filter25"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob11-1\nDTSTART:20110101T120000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob11/filter26"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob12-1\nDUE:20110101T130000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110101T124500Z\" end=\"20110101T131500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob12/filter24"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob12-1\nDUE:20110101T130000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110201T100000Z\" end=\"20110201T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob12/filter25"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob12-1\nDUE:20110101T130000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob12/filter26"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob13-1\nCOMPLETED:20110101T130000Z\nCREATED:20110101T110000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110101T124500Z\" end=\"20110101T131500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob13/filter24"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob13-1\nCOMPLETED:20110101T130000Z\nCREATED:20110101T110000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110201T100000Z\" end=\"20110201T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob13/filter25"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob13-1\nCOMPLETED:20110101T130000Z\nCREATED:20110101T110000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob13/filter26"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob14-1\nCOMPLETED:20110101T130000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110101T124500Z\" end=\"20110101T131500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob14/filter24"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob14-1\nCOMPLETED:20110101T130000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110201T100000Z\" end=\"20110201T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob14/filter25"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob14-1\nCOMPLETED:20110101T130000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob14/filter26"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob15-1\nCREATED:20110101T110000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110101T124500Z\" end=\"20110101T131500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob15/filter24"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob15-1\nCREATED:20110101T110000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110201T100000Z\" end=\"20110201T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob15/filter25"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob15-1\nCREATED:20110101T110000Z\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob15/filter26"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob16-1\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110101T124500Z\" end=\"20110101T131500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob16/filter24"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob16-1\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110201T100000Z\" end=\"20110201T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob16/filter25"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob16-1\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob16/filter26"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VJOURNAL\nUID:ported-blob17-1\nEND:VJOURNAL\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VJOURNAL\"><C:time-range start=\"20110101T124500Z\" end=\"20110101T131500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob17/filter27"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VJOURNAL\nUID:ported-blob17-1\nEND:VJOURNAL\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VJOURNAL\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob17/filter28"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VJOURNAL\nUID:ported-blob18-1\nDTSTART:20110101T120000Z\nEND:VJOURNAL\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VJOURNAL\"><C:time-range start=\"20110101T124500Z\" end=\"20110101T131500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob18/filter27"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VJOURNAL\nUID:ported-blob18-1\nDTSTART:20110101T120000Z\nEND:VJOURNAL\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VJOURNAL\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob18/filter28"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VJOURNAL\nUID:ported-blob19-1\nDTSTART;VALUE=DATE:20110101\nEND:VJOURNAL\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VJOURNAL\"><C:time-range start=\"20110101T124500Z\" end=\"20110101T131500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob19/filter27"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VJOURNAL\nUID:ported-blob19-1\nDTSTART;VALUE=DATE:20110101\nEND:VJOURNAL\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VJOURNAL\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob19/filter28"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VFREEBUSY\nUID:ported-blob20-1\nEND:VFREEBUSY\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VFREEBUSY\"><C:time-range start=\"20110101T124500Z\" end=\"20110101T131500Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": null,
+  "source": "blob20/filter29"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob5-1\nDTSTART:20110101T120000Z\nDTEND:20110102T120000Z\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"DTSTART\"><C:time-range start=\"20110101T100000Z\" end=\"20110101T130000Z\"/></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob5/filter30"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob3-1\nSUMMARY:hi\nDTSTART;VALUE=DATE:20110704\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"SUMMARY\"><C:time-range start=\"20110101T100000Z\" end=\"20110101T130000Z\"/></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": null,
+  "source": "blob3/filter37"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob3-1\nSUMMARY:hi\nDTSTART;VALUE=DATE:20110704\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"DTSTART\"><C:time-range start=\"20110101T100000Z\" end=\"20110101T130000Z\"/></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob3/filter30"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob21-1\nDTSTART:20110101T120000Z\nBEGIN:VALARM\nUID:ported-blob21-2\nTRIGGER:-PT1H\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T104500Z\" end=\"20110101T111500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob21/filter31"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob21-1\nDTSTART:20110101T120000Z\nBEGIN:VALARM\nUID:ported-blob21-2\nTRIGGER:-PT1H\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob21/filter32"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob22-1\nDTSTART:20110101T120000Z\nBEGIN:VALARM\nUID:ported-blob22-2\nTRIGGER;VALUE=DURATION:-PT1H\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T104500Z\" end=\"20110101T111500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob22/filter31"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob22-1\nDTSTART:20110101T120000Z\nBEGIN:VALARM\nUID:ported-blob22-2\nTRIGGER;VALUE=DURATION:-PT1H\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob22/filter32"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob23-1\nDTSTART:20110101T120000Z\nBEGIN:VALARM\nUID:ported-blob23-2\nTRIGGER;VALUE=DURATION;RELATED=END:-PT1H\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T104500Z\" end=\"20110101T111500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob23/filter31"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob23-1\nDTSTART:20110101T120000Z\nBEGIN:VALARM\nUID:ported-blob23-2\nTRIGGER;VALUE=DURATION;RELATED=END:-PT1H\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob23/filter32"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob24-1\nDTSTART:20110101T120000Z\nDTEND:20110101T130000Z\nBEGIN:VALARM\nUID:ported-blob24-2\nTRIGGER;VALUE=DURATION;RELATED=END:-PT2H\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T104500Z\" end=\"20110101T111500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob24/filter31"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob24-1\nDTSTART:20110101T120000Z\nDTEND:20110101T130000Z\nBEGIN:VALARM\nUID:ported-blob24-2\nTRIGGER;VALUE=DURATION;RELATED=END:-PT2H\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob24/filter32"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob25-1\nDTSTART:20110101T120000Z\nDURATION:PT1H\nBEGIN:VALARM\nUID:ported-blob25-2\nTRIGGER;VALUE=DURATION;RELATED=END:-PT2H\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T104500Z\" end=\"20110101T111500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob25/filter31"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob25-1\nDTSTART:20110101T120000Z\nDURATION:PT1H\nBEGIN:VALARM\nUID:ported-blob25-2\nTRIGGER;VALUE=DURATION;RELATED=END:-PT2H\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob25/filter32"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob26-1\nDTSTART:20110101T120000Z\nDURATION:PT1H\nBEGIN:VALARM\nUID:ported-blob26-2\nTRIGGER;VALUE=DATE-TIME:20110101T110000Z\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T104500Z\" end=\"20110101T111500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob26/filter31"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob26-1\nDTSTART:20110101T120000Z\nDURATION:PT1H\nBEGIN:VALARM\nUID:ported-blob26-2\nTRIGGER;VALUE=DATE-TIME:20110101T110000Z\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob26/filter32"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob27-1\nDTSTART:20110101T120000Z\nDUE:20110101T130000Z\nBEGIN:VALARM\nUID:ported-blob27-2\nTRIGGER;VALUE=DURATION;RELATED=END:-PT2H\nEND:VALARM\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T104500Z\" end=\"20110101T111500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob27/filter33"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:ported-blob27-1\nDTSTART:20110101T120000Z\nDUE:20110101T130000Z\nBEGIN:VALARM\nUID:ported-blob27-2\nTRIGGER;VALUE=DURATION;RELATED=END:-PT2H\nEND:VALARM\nEND:VTODO\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob27/filter34"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VJOURNAL\nUID:ported-blob28-1\nDTSTART:20110101T120000Z\nBEGIN:VALARM\nUID:ported-blob28-2\nTRIGGER;VALUE=DURATION;RELATED=END:-PT2H\nEND:VALARM\nEND:VJOURNAL\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VJOURNAL\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T104500Z\" end=\"20110101T111500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": null,
+  "source": "blob28/filter35"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VJOURNAL\nUID:ported-blob28-1\nDTSTART:20110101T120000Z\nBEGIN:VALARM\nUID:ported-blob28-2\nTRIGGER;VALUE=DURATION;RELATED=END:-PT2H\nEND:VALARM\nEND:VJOURNAL\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VJOURNAL\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": null,
+  "source": "blob28/filter36"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob29-1\nDTSTART:20110101T120000Z\nDURATION:PT1H\nBEGIN:VALARM\nUID:ported-blob29-2\nTRIGGER;VALUE=DATE-TIME:20110101T090000Z\nREPEAT:2\nDURATION:PT1H\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T104500Z\" end=\"20110101T111500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob29/filter31"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob29-1\nDTSTART:20110101T120000Z\nDURATION:PT1H\nBEGIN:VALARM\nUID:ported-blob29-2\nTRIGGER;VALUE=DATE-TIME:20110101T090000Z\nREPEAT:2\nDURATION:PT1H\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob29/filter32"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob30-1\nDTSTART:20110101T120000Z\nDURATION:PT1H\nBEGIN:VALARM\nUID:ported-blob30-2\nTRIGGER;VALUE=DATE-TIME:20110101T090000Z\nDURATION:PT1H\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T104500Z\" end=\"20110101T111500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob30/filter31"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ported-blob30-1\nDTSTART:20110101T120000Z\nDURATION:PT1H\nBEGIN:VALARM\nUID:ported-blob30-2\nTRIGGER;VALUE=DATE-TIME:20110101T090000Z\nDURATION:PT1H\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20110101T114500Z\" end=\"20110101T121500Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob30/filter32"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:foobar\nDTSTART:20080101T120000Z\nDURATION:PT1H\nRRULE:FREQ=YEARLY\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range start=\"20110101T100000Z\" end=\"20110101T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": true,
+  "source": "blob31/filter20"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:foobar\nDTSTART:20080102T120000Z\nDURATION:PT1H\nRRULE:FREQ=YEARLY\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range start=\"20110101T100000Z\" end=\"20110101T130000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob32/filter20"
+ },
+ {
+  "ical": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:foobar\nDTSTART;VALUE=DATE:20120628\nRRULE:FREQ=DAILY\nBEGIN:VALARM\nTRIGGER:P52W\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR",
+  "query": "<?xml version=\"1.0\" encoding=\"utf-8\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:comp-filter name=\"VALARM\"><C:time-range start=\"20120901T000000Z\" end=\"20121001T000000Z\"/></C:comp-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>",
+  "expect": false,
+  "source": "blob34/filter39"
+ }
+]
