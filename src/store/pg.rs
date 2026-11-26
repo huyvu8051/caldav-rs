@@ -255,6 +255,7 @@ impl Store {
         if_match: Option<&str>,
         if_none_match_star: bool,
     ) -> Result<Option<String>> {
+        let _t = crate::metrics::DbTimer::new("put_object_if_match");
         let mut tx = self.pool.begin().await?;
         let current: Option<String> = sqlx::query_scalar(
             "SELECT etag FROM calendar_object
