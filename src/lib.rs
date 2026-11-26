@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod dav;
+pub mod freebusy;
 pub mod ical;
 pub mod store;
 

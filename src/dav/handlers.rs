@@ -349,6 +349,31 @@ pub async fn report(
                 }
             }
         }
+        // The one report that is not a multistatus: its answer is about the
+        // collection's time rather than about any resource in it, so it comes
+        // back as a plain calendar body. RFC 4791 7.10.
+        Some("free-busy-query") => {
+            let range = crate::freebusy::parse_request(&text)
+                .ok_or_else(|| precondition(StatusCode::FORBIDDEN, "valid-filter"))?;
+            // A range with neither bound asks about all of time. That is a
+            // mistake rather than a shorthand -- the same judgement
+            // `filter::validate` makes about a calendar-query -- and
+            // answering it would mean expanding every recurrence to the
+            // horizon to say something the client cannot use.
+            if range.start.is_none() && range.end.is_none() {
+                return Err(precondition(StatusCode::FORBIDDEN, "valid-filter"));
+            }
+            let (from, to) = crate::freebusy::window(&range);
+            let objects = state.store.all_objects(cal.id).await.map_err(internal)?;
+            let ics: Vec<String> = objects.into_iter().map(|o| o.ics).collect();
+            let periods = crate::freebusy::busy(&ics, from, to);
+            let body = crate::freebusy::to_ical(from, to, &periods, chrono::Utc::now());
+            return Ok(HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "text/calendar; charset=utf-8")
+                .body(Body::from(body))
+                .unwrap());
+        }
         Some("calendar-query") => {
             let mut requested = xml::parse_report_props(&text);
             if requested.is_empty() {

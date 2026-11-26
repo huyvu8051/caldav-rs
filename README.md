@@ -2,7 +2,8 @@
 
 A CalDAV server. Postgres-backed, Rust, MIT/Apache-2.0.
 
-Discovery, read, write, filtering and incremental sync all work. 70 tests.
+Discovery, read, write, filtering, free-busy and incremental sync all work.
+123 tests.
 
 ```bash
 createdb caldav
@@ -132,10 +133,18 @@ that rather than fixed it.
 |---|---|
 | `OPTIONS` | advertises `DAV: 1, 3, calendar-access` |
 | `PROPFIND` | Depth 0/1 on root, principal, home, calendar, object |
-| `REPORT` | `calendar-query`, `calendar-multiget`, `sync-collection` |
+| `REPORT` | `calendar-query`, `calendar-multiget`, `sync-collection`, `free-busy-query` |
 | `GET` / `PUT` / `DELETE` | with `If-Match` and `If-None-Match` |
 | `MKCALENDAR` / `PROPPATCH` | display name, colour, description, order |
 | Auth | HTTP Basic over argon2id |
+
+`free-busy-query` answers the busy time in a window as a single `VFREEBUSY`,
+merged into the fewest periods. Only VEVENTs count, and only the ones that
+occupy their slot: `TRANSP:TRANSPARENT` and `STATUS:CANCELLED` block nothing,
+which is the difference between a free-busy report and a list of events.
+Back-to-back meetings are one period, not two — there is no instant between
+them at which anyone is free, and a zero-length gap is an opening some clients
+will try to book.
 
 `calendar-query` evaluates its filter for real: `comp-filter`, `prop-filter`,
 `text-match` with `negate-condition`, `is-not-defined`, and `time-range`
@@ -145,6 +154,15 @@ source of wrong answers.
 
 `time-range` is half-open, per RFC 4791 9.9. Using `<=` instead is how a
 "today" view grows yesterday's last meeting.
+
+The free-busy merge uses `<=` and is not a counterexample to that: the two
+comparisons answer different questions. *Selection* asks whether an event
+touches a window, and an event ending exactly as the window opens does not —
+`<`. *Coalescing* asks whether two busy stretches leave a gap, and back-to-back
+meetings leave none — `<=`. Reusing the selection rule in the merge publishes a
+free gap of zero length; reusing the merge rule in selection grows the window
+by one meeting. Three unit tests fail if the merge comparison is changed to
+`<`, which is the only thing keeping the two straight.
 
 ## Conformance
 
@@ -248,7 +266,7 @@ now reads it and PUT is what refuses it.
 
 ## Still missing
 
-- CardDAV, ACL, LOCK, scheduling (RFC 6638), sharing, free-busy
+- CardDAV, ACL, LOCK, scheduling (RFC 6638), sharing
 - `calendar-query` opens every object to evaluate its filter. The stored
   `first_start`/`last_end` could skip the obvious misses, but a recurring
   event's row cannot answer for its occurrences, so correctness came first

@@ -581,7 +581,11 @@ pub fn prop_instant(p: &Prop) -> Option<DateTime<Utc>> {
 /// Occurrence start times within a window. Bounded: an unterminated daily rule
 /// expanded without a ceiling runs until the crate's own limit, and a query
 /// for one month has no business materialising ten years.
-fn occurrences_in(block: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<DateTime<Utc>> {
+pub(crate) fn occurrences_in(
+    block: &str,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Vec<DateTime<Utc>> {
     use std::str::FromStr;
     let Ok(set) = rrule::RRuleSet::from_str(block) else {
         return Vec::new();

@@ -69,7 +69,7 @@ pub struct TimeRange {
 }
 
 impl TimeRange {
-    fn bounds(&self) -> (DateTime<Utc>, DateTime<Utc>) {
+    pub(crate) fn bounds(&self) -> (DateTime<Utc>, DateTime<Utc>) {
         // An open end is not infinity in practice: it is "from here on", and
         // the recurrence expansion needs a ceiling or it runs to the crate's
         // own limit. A century is past any calendar's useful horizon.
@@ -413,12 +413,12 @@ fn text_hit(m: &TextMatch, value: &str) -> bool {
     hit != m.negate
 }
 
-fn local_name(raw: &[u8]) -> String {
+pub(crate) fn local_name(raw: &[u8]) -> String {
     let s = std::str::from_utf8(raw).unwrap_or("");
     s.rsplit(':').next().unwrap_or(s).to_string()
 }
 
-fn attr(e: &quick_xml::events::BytesStart, name: &str) -> String {
+pub(crate) fn attr(e: &quick_xml::events::BytesStart, name: &str) -> String {
     e.attributes()
         .flatten()
         .find(|a| local_name(a.key.as_ref()) == name)
@@ -426,7 +426,7 @@ fn attr(e: &quick_xml::events::BytesStart, name: &str) -> String {
         .unwrap_or_default()
 }
 
-fn parse_stamp(s: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn parse_stamp(s: &str) -> Option<DateTime<Utc>> {
     if s.is_empty() {
         return None;
     }
