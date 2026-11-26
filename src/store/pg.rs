@@ -23,6 +23,15 @@ impl Store {
         Self { pool }
     }
 
+    /// Cheapest possible round trip, for the readiness probe. Acquiring the
+    /// connection is the part that matters; the query is incidental.
+    pub async fn ping(&self) -> Result<()> {
+        sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn migrate(&self) -> Result<()> {
         let sql = include_str!("../../migrations/0001_init.sql");
         let mut tx = self.pool.begin().await?;

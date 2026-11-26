@@ -19,6 +19,21 @@ pub struct AppState {
     pub store: Store,
 }
 
+/// Readiness: can this pod serve a request right now?
+///
+/// `SELECT 1` through the pool rather than a ping of the socket, because what
+/// matters is whether a connection can be *acquired* -- an exhausted pool and
+/// an unreachable server are the same answer to a client.
+async fn readyz(axum::extract::State(state): axum::extract::State<AppState>) -> impl IntoResponse {
+    match state.store.ping().await {
+        Ok(()) => (StatusCode::OK, "ok"),
+        Err(e) => {
+            tracing::warn!(error = %e, "readiness probe failed");
+            (StatusCode::SERVICE_UNAVAILABLE, "database unavailable")
+        }
+    }
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         // Unauthenticated, so a kubelet probe can use it. Every real route
@@ -26,6 +41,17 @@ pub fn router(state: AppState) -> Router {
         // failure -- a readiness probe on `/` would leave a perfectly healthy
         // pod permanently unready.
         .route("/healthz", any(|| async { "ok" }))
+        // Liveness and readiness are different questions, and one endpoint
+        // cannot answer both. /healthz says the process is up, which is what
+        // a liveness probe needs -- making it touch the database would have
+        // the kubelet kill a perfectly good pod every time Postgres hiccups,
+        // turning a brief outage into a restart loop that outlasts it.
+        //
+        // /readyz says the pod can actually serve, which means the pool can
+        // hand out a connection. Without it a pod that loses Postgres after
+        // startup stays Ready and keeps taking traffic it can only answer
+        // with 500s.
+        .route("/readyz", any(readyz))
         .route("/.well-known/caldav", any(dav::handlers::well_known))
         .route("/.well-known/carddav", any(dav::handlers::well_known))
         // axum's MethodFilter has no variants for PROPFIND or REPORT, so one

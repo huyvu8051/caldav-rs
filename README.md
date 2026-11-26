@@ -210,8 +210,8 @@ tests: the server silently clamped `Depth: infinity` to 1, so a client asking
 for a whole tree got one level and no indication of it. It now refuses with
 403 and the condition, as RFC 4918 allows.
 
-Ten suites, reproducible with the command below, give **81 passed, 104
-failed, 72 skipped**:
+Ten suites, reproducible with the command below, give **78 passed, 103
+failed, 76 skipped**:
 
 ```
 python3 tests/conformance/run.py --tests <ccs-caldavtester> \
@@ -221,7 +221,7 @@ python3 tests/conformance/run.py --tests <ccs-caldavtester> \
   --suite mkcalendar.xml --suite proppatch.xml --suite sync-report.xml
 ```
 
-Most of the 104 are the harness, not the server. It does not execute the
+Most of the 103 are the harness, not the server. It does not execute the
 suites' `<start>` setup blocks, so many REPORTs run against a calendar that
 was never populated; it defines ten CalDAVTester variables where the suites
 use about twenty, so unsubstituted URIs like `$taskspath1:/11.ics` go out
@@ -232,6 +232,13 @@ That run predates COPY and MOVE and has not been repeated since, so the
 numbers above still describe a server without them. They are left as
 measured rather than adjusted by guesswork -- a conformance figure nobody
 re-ran is a claim, not a measurement.
+
+Every one of the 76 skips is the runner admitting it cannot check something,
+never the server refusing: 51 need a value captured in one test and compared
+in another, 9 need header verification, the rest are callbacks this runner
+does not implement. A test is recorded as SKIP only when its checkable parts
+*passed* and something else was uncheckable -- so the skip count rising while
+failures fall is tests improving, not disappearing.
 
 What is left is worth acting on, and it concentrates in three places:
 

@@ -329,3 +329,23 @@ async fn healthz_answers_without_credentials() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn readiness_is_a_different_question_from_liveness() {
+    // /healthz must not touch the database: a liveness probe that fails on a
+    // Postgres hiccup has the kubelet restart a healthy pod, turning a brief
+    // outage into a restart loop that outlasts it.
+    //
+    // /readyz must touch it, or a pod that lost Postgres after startup stays
+    // Ready and keeps accepting traffic it can only answer with 500s.
+    let app = app().await;
+    let (status, body) = send(&app, "GET", "/healthz", "0", "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "ok");
+
+    let (status, _) = send(&app, "GET", "/readyz", "0", "").await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Both answer without credentials -- every other route is 401, and a
+    // kubelet counts 401 as a failed probe.
+}
