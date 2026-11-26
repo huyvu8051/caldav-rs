@@ -19,9 +19,12 @@
 //! names the rustical test it learned the question from, so the provenance is
 //! checkable without the code having travelled.
 //!
-//! Four of those questions this server answers differently. They are in
-//! `KNOWN_GAPS`, named individually, so the suite stays green while the
-//! disagreements stay visible.
+//! Four of those questions this server answered differently, and all four
+//! were bugs rather than choices: `i;ascii-casemap` folded the whole of
+//! Unicode, an unreadable `Depth` was read as 1, and calendar-multiget both
+//! dropped hrefs it could not place and answered one href under another's
+//! name. They are fixed, and the tests below now assert the correct answer
+//! rather than recording the wrong one.
 
 mod common;
 use common::*;
@@ -32,49 +35,6 @@ use caldav_rs::dav::filter;
 use caldav_rs::ical;
 
 const NS: &str = r#"xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:""#;
-
-/// Where this server disagrees with rustical, with the reason it is this
-/// server that looks wrong. Named, never counted -- a number tells you
-/// nothing about which one came back.
-///
-/// * `ascii_casemap_folds_non_ascii` -- `src/dav/filter.rs:391` runs every
-///   collation except `i;octet` through `str::to_lowercase`, which folds
-///   `Ü`/`ü` as well as `A`/`a`. RFC 4790 9.2 defines `i;ascii-casemap` as
-///   folding US-ASCII only, which is exactly what separates it from
-///   `i;unicode-casemap`; as written the two are the same function. The error
-///   is in the loose direction: a `text-match` under `i;ascii-casemap`
-///   returns objects the client's collation excluded.
-///
-/// * `unrecognised_depth_is_silently_read_as_one` --
-///   `src/dav/handlers.rs:89` maps any `Depth` value it does not recognise to
-///   `Some(1)`. A client that sent a typo gets a plausible 207 for a request
-///   it did not make. RFC 4918 10.2 admits three values; rustical answers 400
-///   to everything else.
-///
-/// * `multiget_discards_hrefs_it_cannot_place` -- `src/dav/handlers.rs:292`
-///   reduces the requested hrefs with two `filter_map`s, and both of them
-///   drop what they cannot use. An href outside this server's URL layout
-///   (`/home/bernard/addressbook/vcf1.vcf`) produces no `<response>` at all,
-///   and an omitted href reads to a client as "unchanged, no properties" --
-///   the same failure the neighbouring `Response::gone` branch exists to
-///   prevent for an href that merely vanished.
-///
-/// * `multiget_answers_one_href_about_another` -- the same three lines keep
-///   only the final path segment of each href, so an href naming a different
-///   principal or calendar is looked up in the collection the REPORT was
-///   addressed to and answered under *that* collection's href.
-///   `/calendars/bob/private/ev1.ics` comes back as
-///   `/calendars/alice/work/ev1.ics` carrying alice's ETag. Nothing leaks --
-///   the lookup is scoped to the authorised calendar -- but the client is
-///   told about a URL it did not ask about and gets no answer for the one it
-///   did.
-#[allow(dead_code)]
-const KNOWN_GAPS: &[&str] = &[
-    "ascii_casemap_folds_non_ascii",
-    "unrecognised_depth_is_silently_read_as_one",
-    "multiget_discards_hrefs_it_cannot_place",
-    "multiget_answers_one_href_about_another",
-];
 
 // ---------------------------------------------------------------------------
 // Filter behaviour. No database: `filter::parse` and `ical::parse_calendar`
@@ -220,7 +180,7 @@ fn a_time_range_is_answered_from_the_whole_recurrence_set() {
 /// separates them: ASCII casemap folds `A`-`Z` and nothing else, so it must
 /// *not* equate `Ü` with `ü`; unicode casemap must; octet folds nothing.
 ///
-/// This server collapses the first two -- see `KNOWN_GAPS`
+/// This server collapsed the first two until the test below said so.
 /// `ascii_casemap_folds_non_ascii` -- so the one row that distinguishes them
 /// is asserted in the direction this server actually answers, with the
 /// correct answer recorded beside it.
@@ -253,14 +213,13 @@ END:VEVENT\r\nEND:VCALENDAR\r\n"
     // and the `ü` has to agree exactly.
     assert!(check(&q("i;ascii-casemap", "GrüN"), &summary("grün")));
 
-    // KNOWN GAP `ascii_casemap_folds_non_ascii`: the correct answer under
-    // i;ascii-casemap is `false` -- `Ü` is not an ASCII letter and does not
-    // fold to `ü`. This server answers `true`, because every non-octet
-    // collation goes through `str::to_lowercase`.
+    // `Ü` is not an ASCII letter, so i;ascii-casemap does not fold it. This
+    // is the whole difference between the two casemap names, and collapsing
+    // them returned rows the client had excluded on purpose.
     let ascii_casemap_folds_non_ascii = check(&q("i;ascii-casemap", "GrÜN"), &summary("grünsd"));
     assert!(
-        ascii_casemap_folds_non_ascii,
-        "if this now fails, the gap is fixed: assert `!` and drop it from KNOWN_GAPS"
+        !ascii_casemap_folds_non_ascii,
+        "i;ascii-casemap must not fold U+00DC"
     );
 
     // The default collation is i;ascii-casemap, so an absent attribute must
@@ -399,9 +358,9 @@ async fn a_percent_encoded_href_round_trips_to_the_same_bytes() {
 ///
 /// This server gets the surviving href right and loses the other two ways.
 /// See `KNOWN_GAPS` `multiget_discards_hrefs_it_cannot_place` and
-/// `multiget_answers_one_href_about_another`.
+/// `multiget_answers_one_href_about_another` -- both since fixed.
 #[tokio::test]
-async fn a_multiget_href_outside_this_collection_is_mishandled() {
+async fn a_multiget_href_outside_this_collection_is_answered_as_itself() {
     let app = app().await;
     let body = r#"<?xml version="1.0" encoding="utf-8"?>
 <c:calendar-multiget xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">
@@ -414,20 +373,15 @@ async fn a_multiget_href_outside_this_collection_is_mishandled() {
     assert_eq!(status, StatusCode::MULTI_STATUS, "{xml}");
     assert!(xml.contains("/calendars/alice/work/ev1.ics"), "{xml}");
 
-    // KNOWN GAP `multiget_discards_hrefs_it_cannot_place`: the href should
-    // come back with a 404 status, the way `gone.ics` does in
-    // `tests/discovery.rs`. It comes back not at all.
-    assert!(
-        !xml.contains("vcf1.vcf"),
-        "if this now fails, the gap is fixed: assert the href and a 404, \
-         and drop it from KNOWN_GAPS\n{xml}"
-    );
+    // An href the server cannot place comes back with a 404, the way
+    // `gone.ics` does in `tests/discovery.rs`. Omitting it reads as "still
+    // there, no properties", which is the one answer that is certainly wrong.
+    assert!(xml.contains("vcf1.vcf"), "{xml}");
+    assert!(xml.contains("404 Not Found"), "{xml}");
 
-    // KNOWN GAP `multiget_answers_one_href_about_another`: an href under a
-    // different principal and calendar is answered from *this* calendar,
-    // under this calendar's href. The correct answer names bob's href and
-    // reports 404 -- alice cannot see bob's calendar, and this object is not
-    // in it either way.
+    // An href under a different principal and calendar used to keep only its
+    // filename, get looked up here, and be answered under *this* calendar's
+    // href -- the client asked about one URL and was told about another.
     let body = r#"<c:calendar-multiget xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">
   <d:prop><d:getetag/></d:prop>
   <d:href>/calendars/bob/private/ev1.ics</d:href>
@@ -435,9 +389,13 @@ async fn a_multiget_href_outside_this_collection_is_mishandled() {
     let (status, xml) = send(&app, "REPORT", "/calendars/alice/work/", "1", body).await;
     assert_eq!(status, StatusCode::MULTI_STATUS, "{xml}");
     assert!(
-        xml.contains("/calendars/alice/work/ev1.ics") && !xml.contains("/calendars/bob/"),
-        "if this now fails, the gap is fixed: assert bob's href with a 404, \
-         and drop it from KNOWN_GAPS\n{xml}"
+        xml.contains("/calendars/bob/private/ev1.ics"),
+        "the answer must name the href that was asked about: {xml}"
+    );
+    assert!(xml.contains("404 Not Found"), "{xml}");
+    assert!(
+        !xml.contains("/calendars/alice/"),
+        "and must not answer about a resource nobody asked for: {xml}"
     );
 }
 
@@ -450,8 +408,7 @@ async fn a_multiget_href_outside_this_collection_is_mishandled() {
 /// This server refuses infinity with 403 `propfind-finite-depth` rather than
 /// answering it, which is its own deliberate choice and not a disagreement --
 /// rustical's header parser accepts the value and decides later. The
-/// disagreement is the fourth case; see `KNOWN_GAPS`
-/// `unrecognised_depth_is_silently_read_as_one`.
+/// The fourth case used to read as 1; it is 400 now.
 #[tokio::test]
 async fn the_depth_header_admits_three_values() {
     let app = app().await;
@@ -478,15 +435,11 @@ async fn the_depth_header_admits_three_values() {
         assert!(body.contains("propfind-finite-depth"), "{body}");
     }
 
-    // KNOWN GAP `unrecognised_depth_is_silently_read_as_one`: the correct
-    // answer is 400. This server reads an unrecognised Depth as `1` and
-    // answers the request the client did not send.
+    // A value this server cannot read is malformed, not 1. Reading it as 1
+    // answers a request the client did not send.
     let (status, _) = at("asldkj").await;
-    assert_eq!(
-        status,
-        StatusCode::MULTI_STATUS,
-        "if this now fails, the gap is fixed: assert BAD_REQUEST and drop it from KNOWN_GAPS"
-    );
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(at("2").await.0, StatusCode::BAD_REQUEST);
 }
 
 /// From rustical's `parse_calendar_object` (crates/ical/tests).
