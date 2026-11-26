@@ -2,7 +2,9 @@ pub mod auth;
 pub mod dav;
 pub mod freebusy;
 pub mod ical;
+pub mod metrics;
 pub mod store;
+pub mod telemetry;
 pub mod timezone;
 pub mod wire;
 
@@ -100,20 +102,120 @@ async fn stamp_dav_headers(req: Request<Body>, next: axum::middleware::Next) -> 
     res
 }
 
-async fn dispatch(state: State<AppState>, req: Request<Body>) -> Response {
-    match req.method().as_str() {
-        "OPTIONS" => dav::handlers::options().await,
-        "PROPFIND" => settle(dav::handlers::propfind(state, req).await),
-        "REPORT" => settle(dav::handlers::report(state, req).await),
-        "GET" | "HEAD" => settle(dav::handlers::get(state, req).await),
-        "PUT" => settle(dav::handlers::put(state, req).await),
-        "DELETE" => settle(dav::handlers::delete(state, req).await),
-        "COPY" => settle(dav::handlers::copy_move(state, req, Transfer::Copy).await),
-        "MOVE" => settle(dav::handlers::copy_move(state, req, Transfer::Move).await),
-        "PROPPATCH" => settle(dav::handlers::proppatch(state, req).await),
-        "MKCALENDAR" | "MKCOL" => settle(dav::handlers::mkcalendar(state, req).await),
-        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+/// The verb, as one of a fixed set.
+///
+/// Returned as `&'static str` on purpose: this becomes a metric label and a
+/// span attribute, and a client can send any token it likes as a method. The
+/// `other` arm is what keeps a fuzzer from inventing time series.
+fn method_label(method: &str) -> &'static str {
+    match method {
+        "OPTIONS" => "OPTIONS",
+        "PROPFIND" => "PROPFIND",
+        "REPORT" => "REPORT",
+        "GET" => "GET",
+        "HEAD" => "HEAD",
+        "PUT" => "PUT",
+        "DELETE" => "DELETE",
+        "COPY" => "COPY",
+        "MOVE" => "MOVE",
+        "PROPPATCH" => "PROPPATCH",
+        "MKCALENDAR" => "MKCALENDAR",
+        "MKCOL" => "MKCOL",
+        _ => "other",
     }
+}
+
+/// What the path named, as a label.
+///
+/// The *kind*, never the path: `/calendars/alice/work/` identifies a person,
+/// and the shape of the URL space is the only part of it that answers an
+/// operational question.
+fn resource_label(path: &str) -> &'static str {
+    use dav::resource::Resource;
+    match Resource::parse(path) {
+        Some(Resource::Root) => "root",
+        Some(Resource::PrincipalSet) => "principal_set",
+        Some(Resource::Principal { .. }) => "principal",
+        Some(Resource::CalendarHome { .. }) => "calendar_home",
+        Some(Resource::Calendar { .. }) => "calendar",
+        Some(Resource::Object { .. }) => "object",
+        None => "unknown",
+    }
+}
+
+/// One span and one measurement per request, around the verb dispatch.
+///
+/// Here rather than in a `tower` layer because this is the point where the
+/// DAV method is already known and the response is already final. A layer
+/// outside `stamp_dav_headers` would see the same two things, but it would
+/// also see `/healthz` and `/readyz` -- a kubelet polling every five seconds
+/// would then be most of the traces in Tempo, which is how a trace backend
+/// stops being worth reading.
+///
+/// `dav.report` and the two object counts start `Empty` and are filled in by
+/// the REPORT handler, which is the only place that knows them.
+async fn dispatch(state: State<AppState>, req: Request<Body>) -> Response {
+    use tracing::Instrument;
+
+    let method = method_label(req.method().as_str());
+    let resource = resource_label(req.uri().path());
+    let span = tracing::info_span!(
+        "dav.request",
+        "http.request.method" = method,
+        "dav.method" = method,
+        "dav.resource_kind" = resource,
+        "dav.report" = tracing::field::Empty,
+        "dav.objects_considered" = tracing::field::Empty,
+        "dav.objects_returned" = tracing::field::Empty,
+        "http.response.status_code" = tracing::field::Empty,
+        // Set only on 5xx, below. `otel.status_code` is what
+        // tracing-opentelemetry maps onto the span's own status, and marking
+        // a 404 or a 412 as an error would make the error rate in Tempo
+        // meaningless -- a sync report produces 404s by design and a 412 is
+        // a prevented lost update.
+        "otel.status_code" = tracing::field::Empty,
+    );
+
+    let started = std::time::Instant::now();
+    let response = async {
+        let out = match req.method().as_str() {
+            "OPTIONS" => dav::handlers::options().await,
+            "PROPFIND" => settle(dav::handlers::propfind(state, req).await),
+            "REPORT" => settle(dav::handlers::report(state, req).await),
+            "GET" | "HEAD" => settle(dav::handlers::get(state, req).await),
+            "PUT" => settle(dav::handlers::put(state, req).await),
+            "DELETE" => settle(dav::handlers::delete(state, req).await),
+            "COPY" => settle(dav::handlers::copy_move(state, req, Transfer::Copy).await),
+            "MOVE" => settle(dav::handlers::copy_move(state, req, Transfer::Move).await),
+            "PROPPATCH" => settle(dav::handlers::proppatch(state, req).await),
+            "MKCALENDAR" | "MKCOL" => settle(dav::handlers::mkcalendar(state, req).await),
+            _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+        };
+        let status = out.status().as_u16();
+        let span = tracing::Span::current();
+        // `as i64`, and specifically not `as u16` or `as u64`. `tracing` has
+        // no `Value` impl for u16, and tracing-opentelemetry 0.34 implements
+        // `record_i64` but *not* `record_u64` -- so both fall through to
+        // `record_debug` and land in the OTLP payload as the string "207".
+        // Verified against a collector: with `as u64` this arrived as
+        // `Str(207)`, which cannot be compared with `>=` in Tempo, and
+        // comparing a status code is most of what one wants to do with it.
+        span.record("http.response.status_code", status as i64);
+        if status >= 500 {
+            span.record("otel.status_code", "ERROR");
+        }
+        out
+    }
+    .instrument(span)
+    .await;
+
+    metrics::request(
+        method,
+        resource,
+        response.status().as_u16(),
+        started.elapsed().as_secs_f64(),
+    );
+    response
 }
 
 /// Handlers return `Result<Response, Response>` so they can bail with `?`.
