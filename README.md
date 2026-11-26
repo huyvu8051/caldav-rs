@@ -168,10 +168,38 @@ they were traced: variable capture (`$$name:`) read as a missing property,
 and tests declaring `user=""` for an anonymous request getting credentials
 attached anyway, which made the server look like it was skipping auth.
 
-It has already paid for itself: `DAV:propfind-finite-depth` was failing
-eleven tests. The server silently clamped `Depth: infinity` to 1, so a client
-that asked for a whole tree got one level and no indication of it. It now
-refuses with 403 and the condition, as RFC 4918 allows.
+It has already paid for itself. `DAV:propfind-finite-depth` was failing eleven
+tests: the server silently clamped `Depth: infinity` to 1, so a client asking
+for a whole tree got one level and no indication of it. It now refuses with
+403 and the condition, as RFC 4918 allows.
+
+A full run over ten suites gives **97 passed, 237 failed, 72 skipped** — and
+the failure count is mostly the runner, not the server. Roughly 150 of the
+237 are two harness gaps: it does not execute the suites' `<start>` setup
+blocks, so most REPORTs run against an empty calendar, and it defines ten
+CalDAVTester variables where the suites use about twenty, so unsubstituted
+URIs like `$taskspath1:/11.ics` get sent literally. Another ~50 are COPY,
+MOVE and RFC 6638 scheduling, which this server does not implement.
+
+The residue worth acting on is about 35, and it concentrates in three places:
+
+1. **No `valid-filter` validation.** `<comp-filter name="VBOGUS"/>`, a
+   calendar-query with no `<filter>` at all, and a `<time-range/>` with
+   neither bound all return 207 instead of 403.
+2. **PUT validation stops at "does it parse".** Multiple component types in
+   one resource, mismatched UIDs, a duplicate UID at a second href, a UID
+   changed on an existing resource, an invalid RRULE — all accepted.
+3. **Sync at the calendar-home level is absent.** `supported-report-set`,
+   `sync-token` and `getctag` are 404 on `/calendars/<user>/`, and
+   `sync-collection` there returns 403. They work per-calendar. Apple's
+   clients use the home-level form.
+
+Also: a bogus `sync-token` is accepted and answered with a full resync rather
+than `DAV:valid-sync-token`, so a client whose token corrupts never finds
+out; a PROPFIND body whose child is neither `prop`/`allprop`/`propname`
+returns 207 rather than 400; and `GET` on a collection is 405 where Apple's
+server returns an aggregated iCalendar — not required by RFC 4791, but it is
+why the `get.xml` suite scores 2 of 18.
 
 ## Still missing
 
