@@ -1,1 +1,4 @@
 /target
+
+# Agent worktrees: sibling checkouts of this same repo, never content.
+.claude/worktrees/

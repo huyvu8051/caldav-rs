@@ -86,16 +86,21 @@ fn unauthorized() -> HttpResponse {
 /// 403 with `DAV:propfind-finite-depth` instead, which CalDAVTester checks in
 /// eleven separate tests and which the first version of this server failed
 /// every one of.
-fn depth(headers: &HeaderMap) -> Option<u8> {
+/// `Ok(Some(n))` a usable depth, `Ok(None)` infinity, `Err(())` nonsense.
+///
+/// The third case used to read as 1. A header this server cannot interpret
+/// then produced a plausible 207 for a request nobody made -- which is the
+/// same failure as clamping infinity, one value over.
+fn depth(headers: &HeaderMap) -> Result<Option<u8>, ()> {
     match headers.get("depth").and_then(|v| v.to_str().ok()) {
-        Some("0") => Some(0),
-        Some("1") => Some(1),
-        Some(other) if other.eq_ignore_ascii_case("infinity") => None,
+        Some("0") => Ok(Some(0)),
+        Some("1") => Ok(Some(1)),
+        Some(other) if other.eq_ignore_ascii_case("infinity") => Ok(None),
+        Some(_) => Err(()),
         // Absent defaults to infinity per RFC 4918 9.1, but every client sends
         // one explicitly and treating a missing header as a refusal would
         // break the few that do not.
-        None => Some(1),
-        _ => Some(1),
+        None => Ok(Some(1)),
     }
 }
 
@@ -143,7 +148,8 @@ pub async fn propfind(
         Err(_) => return Err(StatusCode::BAD_REQUEST.into_response()),
     };
 
-    let Some(depth) = depth(&parts.headers) else {
+    let depth = depth(&parts.headers).map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
+    let Some(depth) = depth else {
         return Err(dav_precondition(
             StatusCode::FORBIDDEN,
             "propfind-finite-depth",
@@ -288,22 +294,46 @@ pub async fn report(
         Some("calendar-multiget") => {
             let (requested, hrefs) =
                 xml::parse_multiget(&text).map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
-            // Clients send full hrefs; the store knows only the last segment.
-            let uris: Vec<String> = hrefs
+            // An href is only answerable if it names an object in *this*
+            // collection. Two things used to go wrong here, both from keeping
+            // the last path segment and throwing the rest away:
+            //
+            // an href the server could not parse vanished from the response
+            // entirely, which is the silence the 404 branch below exists to
+            // prevent; and an href naming someone else's calendar kept its
+            // filename, was looked up here, and was answered under *this*
+            // collection's href -- the client asked about one URL and was
+            // told about another. Nothing leaked, because the lookup was
+            // always scoped to the authorised calendar, but the answer was
+            // about a resource nobody asked for.
+            let wanted: Vec<(String, Option<String>)> = hrefs
                 .iter()
-                .filter_map(|h| Resource::parse(h))
-                .filter_map(|r| match r {
-                    Resource::Object { uri, .. } => Some(uri),
-                    _ => None,
+                .map(|h| {
+                    let uri = match Resource::parse(h) {
+                        Some(Resource::Object { user, cal, uri })
+                            if user == u && cal == cal_uri =>
+                        {
+                            Some(uri)
+                        }
+                        _ => None,
+                    };
+                    (h.clone(), uri)
                 })
                 .collect();
+            let uris: Vec<String> = wanted.iter().filter_map(|(_, u)| u.clone()).collect();
             let found = state
                 .store
                 .objects_by_uri(cal.id, &uris)
                 .await
                 .map_err(internal)?;
-            for uri in &uris {
-                let href = Resource::Object {
+            for (href, uri) in &wanted {
+                // Reported as 404 inside the multistatus, never omitted --
+                // omission reads as "still there, no properties".
+                let Some(uri) = uri else {
+                    responses.push(Response::gone(href.clone()));
+                    continue;
+                };
+                let canonical = Resource::Object {
                     user: u.clone(),
                     cal: cal_uri.clone(),
                     uri: uri.clone(),
@@ -311,14 +341,11 @@ pub async fn report(
                 .href();
                 match found.iter().find(|o| &o.uri == uri) {
                     Some(o) => {
-                        let mut r = Response::new(href);
+                        let mut r = Response::new(canonical);
                         fill_object_full(&mut r, &requested, o);
                         responses.push(r);
                     }
-                    // An href the client asked for that is no longer here.
-                    // Reported as 404 inside the multistatus, not omitted --
-                    // omission reads as "still there, no properties".
-                    None => responses.push(Response::gone(href)),
+                    None => responses.push(Response::gone(canonical)),
                 }
             }
         }
@@ -978,12 +1005,17 @@ mod tests {
         // Infinity on a calendar home would walk every object in every
         // calendar. No client asks for it and no server should offer it.
         let mut h = HeaderMap::new();
-        assert_eq!(depth(&h), Some(1));
+        assert_eq!(depth(&h), Ok(Some(1)));
         h.insert("depth", "0".parse().unwrap());
-        assert_eq!(depth(&h), Some(0));
+        assert_eq!(depth(&h), Ok(Some(0)));
         h.insert("depth", "infinity".parse().unwrap());
         // Refused, not clamped: a client that asked for the whole tree and
         // got one level has been handed the wrong answer silently.
-        assert_eq!(depth(&h), None);
+        assert_eq!(depth(&h), Ok(None));
+        // And a value this server cannot read is not quietly 1.
+        h.insert("depth", "2".parse().unwrap());
+        assert_eq!(depth(&h), Err(()));
+        h.insert("depth", "banana".parse().unwrap());
+        assert_eq!(depth(&h), Err(()));
     }
 }

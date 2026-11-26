@@ -388,9 +388,25 @@ fn param_matches(f: &ParamFilter, p: &ical::Prop) -> bool {
 }
 
 /// Substring, per RFC 4791, under the requested collation.
+///
+/// The three differ, and collapsing two of them into one is how a client gets
+/// rows it asked the server to exclude:
+///
+///   i;octet           compares bytes. No folding at all.
+///   i;ascii-casemap   folds A-Z only (RFC 4790 9.2). `Ü` and `ü` are
+///                     different characters under it.
+///   i;unicode-casemap folds everything Unicode says is a case pair.
+///
+/// Treating ascii-casemap as full Unicode folding is the loose direction --
+/// it matches more than was asked for -- and it also makes the two names
+/// indistinguishable, which is the whole reason a client picks one.
 fn text_hit(m: &TextMatch, value: &str) -> bool {
     let hit = if m.collation.eq_ignore_ascii_case("i;octet") {
         value.contains(&m.value)
+    } else if m.collation.eq_ignore_ascii_case("i;ascii-casemap") {
+        value
+            .to_ascii_lowercase()
+            .contains(&m.value.to_ascii_lowercase())
     } else {
         value.to_lowercase().contains(&m.value.to_lowercase())
     };
@@ -531,5 +547,55 @@ RRULE:FREQ=WEEKLY;BYDAY=MO\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         let q =
             format!(r#"<c:calendar-query {NS}><d:prop><d:getetag/></d:prop></c:calendar-query>"#);
         assert!(parse(&q).is_none());
+    }
+
+    #[test]
+    fn ascii_casemap_does_not_fold_beyond_ascii() {
+        // The two collation names exist to be different. If ascii-casemap
+        // folds U+00DC the way unicode-casemap does, a client that picked the
+        // narrower one gets rows it excluded on purpose.
+        let ascii = TextMatch {
+            value: "u\u{0308}ber".into(),
+            negate: false,
+            collation: "i;ascii-casemap".into(),
+        };
+        let unicode = TextMatch {
+            collation: "i;unicode-casemap".into(),
+            ..ascii.clone()
+        };
+        // Composed vs decomposed is a separate question; use a plain pair.
+        let ascii = TextMatch {
+            value: "UBER".into(),
+            ..ascii
+        };
+        assert!(text_hit(&ascii, "uber meeting"), "A-Z must still fold");
+
+        let ascii_u = TextMatch {
+            value: "\u{00DC}BER".into(),
+            ..ascii.clone()
+        };
+        assert!(
+            !text_hit(&ascii_u, "\u{00FC}ber meeting"),
+            "i;ascii-casemap must not fold U+00DC to U+00FC"
+        );
+        let unicode_u = TextMatch {
+            value: "\u{00DC}BER".into(),
+            ..unicode
+        };
+        assert!(
+            text_hit(&unicode_u, "\u{00FC}ber meeting"),
+            "i;unicode-casemap must fold it"
+        );
+    }
+
+    #[test]
+    fn octet_collation_is_exact() {
+        let m = TextMatch {
+            value: "Standup".into(),
+            negate: false,
+            collation: "i;octet".into(),
+        };
+        assert!(text_hit(&m, "Standup meeting"));
+        assert!(!text_hit(&m, "standup meeting"));
     }
 }
