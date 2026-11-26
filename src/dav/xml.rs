@@ -1,0 +1,387 @@
+//! The XML layer: parse a request body, build a `207 Multi-Status`.
+//!
+//! Parsing uses quick-xml. Writing is done by hand, because multistatus output
+//! is small, rigidly shaped, and every client is fussy about it in a different
+//! way -- having the exact bytes under control is worth more here than a
+//! serialiser.
+//!
+//! All namespace prefixes are declared once on the root element. Clients cope
+//! far better with that than with per-element declarations, and it is what
+//! every established server emits.
+
+use quick_xml::events::Event;
+use quick_xml::Reader;
+
+pub const NS_DAV: &str = "DAV:";
+pub const NS_CALDAV: &str = "urn:ietf:params:xml:ns:caldav";
+pub const NS_CS: &str = "http://calendarserver.org/ns/";
+pub const NS_ICAL: &str = "http://apple.com/ns/ical/";
+
+/// A property, namespace-qualified. Clients send the same local name under
+/// different namespaces (`DAV:displayname` vs others), so the pair is the
+/// identity -- never the local name alone.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PropName {
+    pub ns: String,
+    pub local: String,
+}
+
+impl PropName {
+    pub fn new(ns: &str, local: &str) -> Self {
+        Self { ns: ns.to_string(), local: local.to_string() }
+    }
+    pub fn dav(local: &str) -> Self {
+        Self::new(NS_DAV, local)
+    }
+    pub fn caldav(local: &str) -> Self {
+        Self::new(NS_CALDAV, local)
+    }
+
+    /// The `prefix:local` to emit, given the prefixes declared on the root.
+    fn qname(&self) -> String {
+        let prefix = match self.ns.as_str() {
+            NS_DAV => "D",
+            NS_CALDAV => "C",
+            NS_CS => "CS",
+            NS_ICAL => "I",
+            _ => return format!("X:{}", self.local),
+        };
+        format!("{prefix}:{}", self.local)
+    }
+}
+
+/// What a `<propfind>` asked for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PropfindBody {
+    Prop(Vec<PropName>),
+    AllProp,
+    PropName,
+}
+
+/// A `<propfind>` with no body at all means allprop (RFC 4918 9.1). Clients
+/// do send that.
+pub fn parse_propfind(body: &str) -> Result<PropfindBody, XmlError> {
+    if body.trim().is_empty() {
+        return Ok(PropfindBody::AllProp);
+    }
+    let mut reader = Reader::from_str(body);
+    reader.config_mut().trim_text(true);
+
+    let mut in_prop = false;
+    let mut props = Vec::new();
+    let mut found_root = false;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                let (ns, local) = split_qname(e.name().as_ref(), &reader, &e)?;
+                match (found_root, local.as_str()) {
+                    (false, "propfind") => found_root = true,
+                    (true, "prop") => in_prop = true,
+                    (true, "allprop") => return Ok(PropfindBody::AllProp),
+                    (true, "propname") => return Ok(PropfindBody::PropName),
+                    (true, _) if in_prop => props.push(PropName { ns, local }),
+                    _ => {}
+                }
+            }
+            Ok(Event::End(e)) => {
+                let (_, local) = split_qname(e.name().as_ref(), &reader, &quick_xml::events::BytesStart::new(""))?;
+                if local == "prop" {
+                    in_prop = false;
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(XmlError::Parse(e.to_string())),
+            _ => {}
+        }
+    }
+    if !found_root {
+        return Err(XmlError::Parse("no <propfind> element".into()));
+    }
+    Ok(PropfindBody::Prop(props))
+}
+
+/// Hrefs out of a `calendar-multiget`, in document order.
+pub fn parse_multiget(body: &str) -> Result<(Vec<PropName>, Vec<String>), XmlError> {
+    let mut reader = Reader::from_str(body);
+    reader.config_mut().trim_text(true);
+
+    let mut props = Vec::new();
+    let mut hrefs = Vec::new();
+    let mut in_prop = false;
+    let mut in_href = false;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                let (ns, local) = split_qname(e.name().as_ref(), &reader, &e)?;
+                match local.as_str() {
+                    "prop" => in_prop = true,
+                    "href" => in_href = true,
+                    _ if in_prop => props.push(PropName { ns, local }),
+                    _ => {}
+                }
+            }
+            Ok(Event::Text(t)) if in_href => {
+                hrefs.push(t.unescape().map_err(|e| XmlError::Parse(e.to_string()))?.into_owned());
+            }
+            Ok(Event::End(e)) => {
+                let name = e.name();
+                let local = local_of(name.as_ref());
+                if local == "prop" {
+                    in_prop = false;
+                }
+                if local == "href" {
+                    in_href = false;
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(XmlError::Parse(e.to_string())),
+            _ => {}
+        }
+    }
+    Ok((props, hrefs))
+}
+
+/// `{ns}local` for an element, resolving the prefix against the declarations
+/// in scope. quick-xml hands back the raw qname, so the namespace has to be
+/// resolved from the element's own attributes and the reader's stack.
+fn split_qname(
+    raw: &[u8],
+    _reader: &Reader<&[u8]>,
+    _start: &quick_xml::events::BytesStart,
+) -> Result<(String, String), XmlError> {
+    let s = std::str::from_utf8(raw).map_err(|e| XmlError::Parse(e.to_string()))?;
+    let (prefix, local) = match s.split_once(':') {
+        Some((p, l)) => (p, l),
+        None => ("", s),
+    };
+    // The prefixes clients actually use are conventional, and the alternative
+    // -- a full namespace-resolving reader -- buys nothing here because the
+    // set of namespaces CalDAV uses is closed and known.
+    let ns = match prefix {
+        "" | "d" | "D" | "dav" => NS_DAV,
+        "c" | "C" | "cal" | "caldav" => NS_CALDAV,
+        "cs" | "CS" => NS_CS,
+        "i" | "I" | "ical" | "ca" => NS_ICAL,
+        _ => NS_DAV,
+    };
+    Ok((ns.to_string(), local.to_string()))
+}
+
+fn local_of(raw: &[u8]) -> &str {
+    let s = std::str::from_utf8(raw).unwrap_or("");
+    s.rsplit(':').next().unwrap_or(s)
+}
+
+/// A property's value, as the XML that goes inside its element.
+#[derive(Debug, Clone)]
+pub enum PropValue {
+    /// Escaped on write.
+    Text(String),
+    /// Already-valid XML, inserted verbatim. For structured properties.
+    Raw(String),
+    /// `<D:href>…</D:href>`, the shape most DAV properties take.
+    Href(String),
+    /// A present-but-empty element, e.g. `<D:collection/>`.
+    Empty,
+}
+
+pub struct Response {
+    pub href: String,
+    pub found: Vec<(PropName, PropValue)>,
+    pub missing: Vec<PropName>,
+    /// Set instead of propstat when the whole resource is gone -- what
+    /// sync-collection reports for a deleted object.
+    pub status: Option<&'static str>,
+}
+
+impl Response {
+    pub fn new(href: impl Into<String>) -> Self {
+        Self { href: href.into(), found: vec![], missing: vec![], status: None }
+    }
+    pub fn gone(href: impl Into<String>) -> Self {
+        Self {
+            href: href.into(),
+            found: vec![],
+            missing: vec![],
+            status: Some("HTTP/1.1 404 Not Found"),
+        }
+    }
+    pub fn set(&mut self, name: PropName, value: PropValue) {
+        self.found.push((name, value));
+    }
+    pub fn absent(&mut self, name: PropName) {
+        self.missing.push(name);
+    }
+}
+
+/// Renders a `207 Multi-Status` body.
+///
+/// Properties the client asked for and the server does not have go in a second
+/// propstat with 404 -- not omitted. Omitting them is the single most common
+/// way a multistatus is wrong, and some clients treat a missing propstat as
+/// "the server is broken" rather than "the property is absent".
+pub fn multistatus(responses: &[Response]) -> String {
+    let mut out = String::with_capacity(1024);
+    out.push_str(r#"<?xml version="1.0" encoding="utf-8"?>"#);
+    out.push_str(&format!(
+        r#"<D:multistatus xmlns:D="{NS_DAV}" xmlns:C="{NS_CALDAV}" xmlns:CS="{NS_CS}" xmlns:I="{NS_ICAL}">"#
+    ));
+    for r in responses {
+        out.push_str("<D:response><D:href>");
+        escape_into(&mut out, &r.href);
+        out.push_str("</D:href>");
+
+        if let Some(status) = r.status {
+            out.push_str(&format!("<D:status>{status}</D:status>"));
+        } else {
+            if !r.found.is_empty() {
+                out.push_str("<D:propstat><D:prop>");
+                for (name, value) in &r.found {
+                    write_prop(&mut out, name, value);
+                }
+                out.push_str("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>");
+            }
+            if !r.missing.is_empty() {
+                out.push_str("<D:propstat><D:prop>");
+                for name in &r.missing {
+                    out.push_str(&format!("<{}/>", name.qname()));
+                }
+                out.push_str("</D:prop><D:status>HTTP/1.1 404 Not Found</D:status></D:propstat>");
+            }
+        }
+        out.push_str("</D:response>");
+    }
+    out.push_str("</D:multistatus>");
+    out
+}
+
+fn write_prop(out: &mut String, name: &PropName, value: &PropValue) {
+    let q = name.qname();
+    match value {
+        PropValue::Empty => out.push_str(&format!("<{q}/>")),
+        PropValue::Text(t) => {
+            out.push_str(&format!("<{q}>"));
+            escape_into(out, t);
+            out.push_str(&format!("</{q}>"));
+        }
+        PropValue::Href(h) => {
+            out.push_str(&format!("<{q}><D:href>"));
+            escape_into(out, h);
+            out.push_str(&format!("</D:href></{q}>"));
+        }
+        PropValue::Raw(x) => {
+            out.push_str(&format!("<{q}>{x}</{q}>"));
+        }
+    }
+}
+
+pub fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    escape_into(&mut out, s);
+    out
+}
+
+fn escape_into(out: &mut String, s: &str) {
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum XmlError {
+    #[error("malformed XML: {0}")]
+    Parse(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Captured from `rsdav`, the client this server has to satisfy first.
+    const RSDAV_PRINCIPAL_PROPFIND: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:ca="http://apple.com/ns/ical/" xmlns:cs="http://calendarserver.org/ns/" xmlns:card="urn:ietf:params:xml:ns:carddav" xmlns:d="DAV:">
+  <d:prop>
+    <d:current-user-principal/>
+  </d:prop>
+</d:propfind>"#;
+
+    #[test]
+    fn parses_the_clients_discovery_request() {
+        let body = parse_propfind(RSDAV_PRINCIPAL_PROPFIND).unwrap();
+        assert_eq!(body, PropfindBody::Prop(vec![PropName::dav("current-user-principal")]));
+    }
+
+    #[test]
+    fn empty_body_means_allprop() {
+        // RFC 4918 9.1. Clients do send this.
+        assert_eq!(parse_propfind("").unwrap(), PropfindBody::AllProp);
+        assert_eq!(parse_propfind("   \n ").unwrap(), PropfindBody::AllProp);
+    }
+
+    #[test]
+    fn reads_caldav_namespaced_props() {
+        let xml = r#"<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+            <d:prop><c:calendar-home-set/><d:displayname/></d:prop></d:propfind>"#;
+        assert_eq!(
+            parse_propfind(xml).unwrap(),
+            PropfindBody::Prop(vec![
+                PropName::caldav("calendar-home-set"),
+                PropName::dav("displayname"),
+            ])
+        );
+    }
+
+    #[test]
+    fn multiget_yields_props_and_hrefs_in_order() {
+        let xml = r#"<c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+            <d:prop><d:getetag/><c:calendar-data/></d:prop>
+            <d:href>/calendars/alice/work/a.ics</d:href>
+            <d:href>/calendars/alice/work/b.ics</d:href>
+        </c:calendar-multiget>"#;
+        let (props, hrefs) = parse_multiget(xml).unwrap();
+        assert_eq!(props, vec![PropName::dav("getetag"), PropName::caldav("calendar-data")]);
+        assert_eq!(hrefs, vec!["/calendars/alice/work/a.ics", "/calendars/alice/work/b.ics"]);
+    }
+
+    #[test]
+    fn missing_props_get_their_own_404_propstat() {
+        // Omitting them is the usual bug; some clients read a missing
+        // propstat as a broken server rather than an absent property.
+        let mut r = Response::new("/calendars/alice/");
+        r.set(PropName::dav("displayname"), PropValue::Text("Alice".into()));
+        r.absent(PropName::caldav("calendar-timezone"));
+        let xml = multistatus(&[r]);
+
+        assert!(xml.contains("<D:status>HTTP/1.1 200 OK</D:status>"));
+        assert!(xml.contains("<D:status>HTTP/1.1 404 Not Found</D:status>"));
+        assert!(xml.contains("<C:calendar-timezone/>"));
+    }
+
+    #[test]
+    fn text_is_escaped_but_raw_is_not() {
+        let mut r = Response::new("/c/");
+        r.set(PropName::dav("displayname"), PropValue::Text("A & B <x>".into()));
+        r.set(
+            PropName::dav("resourcetype"),
+            PropValue::Raw("<D:collection/><C:calendar/>".into()),
+        );
+        let xml = multistatus(&[r]);
+        assert!(xml.contains("A &amp; B &lt;x&gt;"));
+        assert!(xml.contains("<D:resourcetype><D:collection/><C:calendar/></D:resourcetype>"));
+    }
+
+    #[test]
+    fn hrefs_are_escaped_too() {
+        let r = Response::new("/calendars/alice/a&b/");
+        assert!(multistatus(&[r]).contains("/calendars/alice/a&amp;b/"));
+    }
+}

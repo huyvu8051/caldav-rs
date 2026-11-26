@@ -1,0 +1,107 @@
+pub mod auth;
+pub mod dav;
+pub mod store;
+
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{Request, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::any;
+use axum::Router;
+use store::pg::Store;
+use tower_http::cors::{Any, CorsLayer};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub store: Store,
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/.well-known/caldav", any(dav::handlers::well_known))
+        .route("/.well-known/carddav", any(dav::handlers::well_known))
+        // axum's MethodFilter has no variants for PROPFIND or REPORT, so one
+        // `any` route takes everything and dispatches on the verb. That also
+        // keeps the URL space open -- in DAV the path names a resource, and
+        // which methods it accepts follows from what that resource is, not
+        // from a route table written in advance.
+        .fallback(any(dispatch))
+        .layer(dav_cors())
+        // Outside the CORS layer, so it also sees the preflight responses
+        // CorsLayer generates on its own. It intercepts *every* OPTIONS, not
+        // only preflights, which means the handler below never runs for them
+        // -- and a server that answers OPTIONS without `DAV:` is one a client
+        // never tries CalDAV against. Real servers send it on every response
+        // anyway, so that is what this does.
+        .layer(axum::middleware::from_fn(stamp_dav_headers))
+        .with_state(state)
+}
+
+async fn stamp_dav_headers(
+    req: Request<Body>,
+    next: axum::middleware::Next,
+) -> Response {
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.entry("dav").or_insert_with(|| dav::handlers::DAV_HEADER.parse().unwrap());
+    h.entry(axum::http::header::ALLOW)
+        .or_insert_with(|| dav::handlers::ALLOW.parse().unwrap());
+    res
+}
+
+async fn dispatch(state: State<AppState>, req: Request<Body>) -> Response {
+    match req.method().as_str() {
+        "OPTIONS" => dav::handlers::options().await,
+        "PROPFIND" => settle(dav::handlers::propfind(state, req).await),
+        "REPORT" => settle(dav::handlers::report(state, req).await),
+        "GET" | "HEAD" => settle(dav::handlers::get(state, req).await),
+        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    }
+}
+
+/// Handlers return `Result<Response, Response>` so they can bail with `?`.
+/// Both arms are already finished responses.
+fn settle(r: Result<Response, Response>) -> Response {
+    match r {
+        Ok(v) | Err(v) => v,
+    }
+}
+
+/// CORS a browser CalDAV client can actually use.
+///
+/// Both servers surveyed before writing this ship CORS that cannot serve one.
+/// rustical has none at all. Stalwart answers *every* preflight with a fixed
+/// `POST, GET, PATCH, PUT, DELETE, HEAD, OPTIONS` -- measured, including when
+/// the request asked about `PROPFIND`. A browser reads that list, fails to
+/// find PROPFIND, and blocks discovery before it has begun.
+///
+/// Three separate things have to be right:
+///   * PROPFIND and REPORT in allow-methods, or discovery and sync never run
+///   * `Depth` and `If-Match` in allow-headers, or Depth:1 and conditional
+///     writes are refused at the preflight
+///   * `ETag` in expose-headers, or the client cannot read the version it
+///     needs for its next conditional write
+fn dav_cors() -> CorsLayer {
+    use axum::http::{HeaderName, Method};
+    CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([
+            Method::GET,
+            Method::HEAD,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+            Method::from_bytes(b"PROPFIND").unwrap(),
+            Method::from_bytes(b"PROPPATCH").unwrap(),
+            Method::from_bytes(b"REPORT").unwrap(),
+            Method::from_bytes(b"MKCALENDAR").unwrap(),
+        ])
+        .allow_headers([
+            HeaderName::from_static("authorization"),
+            HeaderName::from_static("content-type"),
+            HeaderName::from_static("depth"),
+            HeaderName::from_static("if-match"),
+            HeaderName::from_static("if-none-match"),
+        ])
+        .expose_headers([HeaderName::from_static("etag"), HeaderName::from_static("dav")])
+}
