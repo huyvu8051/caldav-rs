@@ -53,6 +53,7 @@ pub struct Instruments {
     report_considered: Histogram<u64>,
     report_returned: Histogram<u64>,
     precondition_failed: Counter<u64>,
+    precondition_race: Counter<u64>,
     auth_verify_duration: Histogram<f64>,
     db_duration: Histogram<f64>,
 }
@@ -114,6 +115,14 @@ fn instruments() -> &'static Instruments {
                      but a rise means clients are overwriting each other.",
                 )
                 .build(),
+            precondition_race: meter
+                .u64_counter("caldav.precondition.race")
+                .with_description(
+                    "If-Match writes refused because the row's ETag, read under the write \
+                     transaction's own lock, was not the one the client held. One increment is \
+                     one lost update that check-then-act would have allowed.",
+                )
+                .build(),
             auth_verify_duration: meter
                 .f64_histogram("caldav.auth.verify.duration")
                 .with_unit("s")
@@ -170,6 +179,32 @@ pub fn request(method: &'static str, resource: &'static str, status: u16, second
             .precondition_failed
             .add(1, &[KeyValue::new("method", method)]);
     }
+}
+
+/// One If-Match write that lost a race it did not know it was in.
+///
+/// Deliberately narrower than `caldav.precondition.failed`, which counts all
+/// three ways a PUT reaches 412: the object is gone, `If-None-Match: *` found
+/// something already there, or the tag moved. Only the last is two writers
+/// over one row, and only the last is a lost update that check-then-act would
+/// have waved through -- so folding them together would hide the one that
+/// matters inside two that are ordinary client staleness.
+///
+/// Recorded from inside `put_object_if_match`, after the `SELECT … FOR
+/// UPDATE` and before the commit, which is the point of it: the comparison
+/// this counts is only *possible* once the read and the write are one
+/// transaction. Under the old check-then-act code there is no locked ETag to
+/// compare against and nothing to call this from, so a change that loses the
+/// fix makes the series vanish rather than report a healthy zero. A panel
+/// cannot tell "no contention" from "no instrument" if the instrument can
+/// outlive what it measures; this one cannot.
+///
+/// Unlabelled. The store does not know the HTTP verb, and inventing one here
+/// to match the sibling counter's `method` would be a label the call site
+/// cannot honestly fill in -- `put_object_if_match` is reached from PUT and
+/// from nothing else.
+pub fn precondition_race() {
+    instruments().precondition_race.add(1, &[]);
 }
 
 /// What one REPORT cost, in objects.
