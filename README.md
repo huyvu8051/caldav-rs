@@ -302,26 +302,24 @@ it.
 
 ## Still missing
 
-- CardDAV, ACL, LOCK, scheduling (RFC 6638), sharing
-- COPY and MOVE of a whole *collection*. They work on objects; on a calendar
-  or a calendar home they answer 501. A collection COPY is RFC 4918's
-  depth-infinity walk reporting per-member failures in a 207, and a
-  collection MOVE is worse: the change log is keyed by calendar id and every
-  sync token is a number inside one calendar, so moving a calendar either
-  rewrites history beneath those tokens or strands them without saying so.
-  501 is the honest answer until that is designed rather than improvised.
-- Timezones for a TZID that is neither an IANA name nor defined by a
-  VTIMEZONE in the object itself. There is nothing to resolve it with, so it
-  is read as UTC -- wrong by an offset, which beats losing the event over a
-  zone name. A VTIMEZONE whose rules change *inside* an ambiguous hour is
-  also approximated: when the clocks go back, 02:30 happens twice and nothing
-  in the iCalendar says which, so the earlier is taken.
-- A VFREEBUSY cannot be stored: `ical::parse` indexes a row on its first
-  VEVENT, VTODO or VJOURNAL and finds none, so PUT refuses the object.
-  `<C:limit-freebusy-set>` is implemented and unit-tested against `render`
-  anyway, so it is correct the day that changes — but it has nothing to act
-  on over HTTP today, and `tests/calendar_data.rs` pins the refusal so the
-  gap is visible rather than assumed.
+**[NOT-IMPLEMENTED.md](NOT-IMPLEMENTED.md)** has the list with the reasoning:
+what each thing is, who needs it, why it is absent, and what closing it would
+cost. In brief:
+
+- One entry there can produce a *wrong answer* — a `TZID` that is neither an
+  IANA name nor defined by a VTIMEZONE in the object has nothing to resolve
+  it with and is read as UTC.
+- LOCK, scheduling (RFC 6638), CardDAV, ACL and sharing are absent features,
+  and none of them is needed by a single-principal calendar that clients only
+  read. The `DAV:` header says `1, 3` rather than `1, 2, 3` precisely because
+  `2` means LOCK.
+- COPY and MOVE answer 501 on a whole collection: every sync token is a
+  number inside one calendar, so moving a calendar would either rewrite
+  history beneath the tokens clients hold or strand them silently.
+- `<C:limit-freebusy-set>` is implemented and unreachable, because a
+  VFREEBUSY-only object cannot be stored. The refusal is pinned by a test
+  rather than left as an assumption.
+- Accounts are created from the command line only.
 
 ## Licence and provenance
 
