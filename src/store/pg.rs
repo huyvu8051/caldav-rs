@@ -220,8 +220,87 @@ impl Store {
     /// its first occurrence. Queries then skipped it from every later week.
     /// Computing them from the body that is being stored makes the two
     /// impossible to disagree.
+    /// Writes only if the resource still carries `if_match`, deciding that
+    /// inside the same transaction as the write.
+    ///
+    /// `Ok(None)` means the precondition failed and nothing was written.
+    ///
+    /// Checking the ETag in the handler and writing here is two transactions,
+    /// and between them any number of other writers can do the same thing --
+    /// so twenty clients holding the same tag all pass the check and all
+    /// write, and nineteen updates are lost with every one of them told 204.
+    /// It never shows up in a sequential test, which is why it survived 227
+    /// of them.
+    ///
+    /// `SELECT … FOR UPDATE` is what makes the check and the write one
+    /// decision: the row is held from the moment it is read until the
+    /// transaction ends, so the second writer reads the first one's result
+    /// rather than the state they both started from.
+    pub async fn put_object_if_match(
+        &self,
+        calendar_id: i64,
+        uri: &str,
+        uid: &str,
+        ics: &str,
+        if_match: Option<&str>,
+        if_none_match_star: bool,
+    ) -> Result<Option<String>> {
+        let mut tx = self.pool.begin().await?;
+        let current: Option<String> = sqlx::query_scalar(
+            "SELECT etag FROM calendar_object
+             WHERE calendar_id = $1 AND uri = $2 FOR UPDATE",
+        )
+        .bind(calendar_id)
+        .bind(uri)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if if_none_match_star && current.is_some() {
+            return Ok(None);
+        }
+        if let Some(want) = if_match {
+            let want = want.trim();
+            match &current {
+                None => return Ok(None),
+                Some(have) if want != "*" && !want.split(',').any(|t| t.trim() == have) => {
+                    tracing::debug!(%want, %have, "If-Match does not match the current ETag");
+                    return Ok(None);
+                }
+                _ => {}
+            }
+        }
+
+        let etag = self
+            .write_object(&mut tx, calendar_id, uri, uid, ics)
+            .await?;
+        tx.commit().await?;
+        Ok(Some(etag))
+    }
+
+    /// Unconditional write. The conditional one is `put_object_if_match`.
     pub async fn put_object(
         &self,
+        calendar_id: i64,
+        uri: &str,
+        uid: &str,
+        ics: &str,
+    ) -> Result<String> {
+        let mut tx = self.pool.begin().await?;
+        let etag = self
+            .write_object(&mut tx, calendar_id, uri, uid, ics)
+            .await?;
+        tx.commit().await?;
+        Ok(etag)
+    }
+
+    /// The write itself, inside a transaction the caller owns.
+    ///
+    /// Separated so the conditional path can hold the row from the moment it
+    /// reads the ETag until the write lands -- the check and the write have
+    /// to be one decision or they are not a precondition at all.
+    async fn write_object(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         calendar_id: i64,
         uri: &str,
         uid: &str,
@@ -231,13 +310,12 @@ impl Store {
             .map(|c| crate::ical::horizon(&c))
             .unwrap_or((None, None));
         let etag = etag_for(ics);
-        let mut tx = self.pool.begin().await?;
 
         let seq: i64 = sqlx::query(
             "UPDATE calendar SET sync_seq = sync_seq + 1 WHERE id = $1 RETURNING sync_seq",
         )
         .bind(calendar_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?
         .get("sync_seq");
         // The home's own counter, bumped in the same transaction so the two
@@ -248,7 +326,7 @@ impl Store {
              RETURNING sync_seq",
         )
         .bind(calendar_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?
         .get("sync_seq");
 
@@ -257,7 +335,7 @@ impl Store {
         )
         .bind(calendar_id)
         .bind(uri)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?
         .get(0);
 
@@ -280,7 +358,7 @@ impl Store {
         .bind(ics.len() as i32)
         .bind(first_start)
         .bind(last_end)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
 
         sqlx::query(
@@ -292,10 +370,9 @@ impl Store {
         .bind(home_seq)
         .bind(uri)
         .bind(if existed { 2i16 } else { 1i16 })
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
 
-        tx.commit().await?;
         Ok(etag)
     }
 
@@ -315,9 +392,10 @@ impl Store {
         &self,
         principal_id: i64,
         since: i64,
-    ) -> Result<Vec<(String, String, i16)>> {
+    ) -> Result<(Vec<(String, String, i16)>, Option<i64>)> {
         let rows = sqlx::query(
-            "SELECT DISTINCT ON (c.uri, ch.uri) c.uri AS cal_uri, ch.uri AS uri, ch.operation
+            "SELECT DISTINCT ON (c.uri, ch.uri)
+               c.uri AS cal_uri, ch.uri AS uri, ch.operation, ch.home_seq
              FROM calendar_change ch
              JOIN calendar c ON c.id = ch.calendar_id
              WHERE c.principal_id = $1 AND ch.home_seq > $2
@@ -327,18 +405,36 @@ impl Store {
         .bind(since)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows
-            .into_iter()
-            .map(|r| (r.get("cal_uri"), r.get("uri"), r.get("operation")))
-            .collect())
+        let high = rows.iter().map(|r| r.get::<i64, _>("home_seq")).max();
+        Ok((
+            rows.into_iter()
+                .map(|r| (r.get("cal_uri"), r.get("uri"), r.get("operation")))
+                .collect(),
+            high,
+        ))
     }
 
     /// Changes since `since`, newest state per uri. RFC 6578 wants one entry
     /// per resource even if it changed five times, so the log is collapsed
     /// here rather than replayed.
-    pub async fn changes_since(&self, calendar_id: i64, since: i64) -> Result<Vec<(String, i16)>> {
+    /// Also returns the highest `sync_seq` actually included, which is what
+    /// the next token must be built from.
+    ///
+    /// Reading the calendar's counter separately looks equivalent and is not:
+    /// a write committing between the two reads lands in this response *and*
+    /// below the token, so the next sync asks for it again and the client is
+    /// told about it twice. A k6 run saw 1-6 of 300 creates reported twice.
+    /// Nothing was ever lost -- the counter is only ever ahead, never behind
+    /// -- so it was waste rather than a wrong answer, but a token that names
+    /// a point the response did not reach is simply not the point the
+    /// response reached.
+    pub async fn changes_since(
+        &self,
+        calendar_id: i64,
+        since: i64,
+    ) -> Result<(Vec<(String, i16)>, Option<i64>)> {
         let rows = sqlx::query(
-            "SELECT DISTINCT ON (uri) uri, operation
+            "SELECT DISTINCT ON (uri) uri, operation, sync_seq
              FROM calendar_change
              WHERE calendar_id = $1 AND sync_seq > $2
              ORDER BY uri, sync_seq DESC",
@@ -347,10 +443,13 @@ impl Store {
         .bind(since)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows
-            .into_iter()
-            .map(|r| (r.get("uri"), r.get("operation")))
-            .collect())
+        let high = rows.iter().map(|r| r.get::<i64, _>("sync_seq")).max();
+        Ok((
+            rows.into_iter()
+                .map(|r| (r.get("uri"), r.get("operation")))
+                .collect(),
+            high,
+        ))
     }
 
     /// Objects whose recorded extent could overlap `[from, to)`.
