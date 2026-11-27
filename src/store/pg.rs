@@ -88,6 +88,48 @@ impl Store {
         Ok(row.get("id"))
     }
 
+    /// Create a principal, or report that the name was taken.
+    ///
+    /// Separate from `create_principal` because that one upserts the display
+    /// name and leaves the password alone, which is right for the CLI and
+    /// wrong for provisioning: a second call with a fresh password would
+    /// return an id as though it had worked, and the caller would show a user
+    /// a password that cannot log in. `DO NOTHING` plus `RETURNING` makes
+    /// "already there" a value rather than a silence, and does it in one
+    /// statement so two portal replicas racing cannot both think they won.
+    pub async fn insert_principal(
+        &self,
+        username: &str,
+        display_name: &str,
+        password_hash: &str,
+    ) -> Result<Option<i64>> {
+        let _t = crate::metrics::DbTimer::new("insert_principal");
+        let row = sqlx::query(
+            "INSERT INTO principal (username, display_name, password_hash)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (username) DO NOTHING
+             RETURNING id",
+        )
+        .bind(username)
+        .bind(display_name)
+        .bind(password_hash)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| r.get("id")))
+    }
+
+    /// Replace a principal's password hash. `false` when there is no such
+    /// principal -- the caller needs to tell "rotated" from "rotated nothing".
+    pub async fn set_password_hash(&self, username: &str, password_hash: &str) -> Result<bool> {
+        let _t = crate::metrics::DbTimer::new("set_password_hash");
+        let done = sqlx::query("UPDATE principal SET password_hash = $2 WHERE username = $1")
+            .bind(username)
+            .bind(password_hash)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
     pub async fn calendars(&self, principal_id: i64) -> Result<Vec<Calendar>> {
         let _t = crate::metrics::DbTimer::new("calendars");
         let rows = sqlx::query(

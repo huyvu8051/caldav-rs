@@ -70,9 +70,16 @@ SUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 /// that line and leaks exactly the schemas you most want to inspect later.
 pub struct TestDb {
     pub router: axum::Router,
+    /// The provisioning listener's router, built on the same store. Separate
+    /// here for the same reason it is a separate port in production: nothing
+    /// mounted on `router` above should be able to create accounts.
+    pub admin: axum::Router,
     schema: String,
     url: String,
 }
+
+/// The bearer token `admin` above is built with.
+pub const ADMIN_TOKEN: &str = "test-admin-token";
 
 impl std::ops::Deref for TestDb {
     type Target = axum::Router;
@@ -154,8 +161,13 @@ pub async fn app() -> TestDb {
         .await
         .unwrap();
 
+    let state = AppState { store };
     TestDb {
-        router: caldav_rs::router(AppState { store }),
+        router: caldav_rs::router(state.clone()),
+        admin: caldav_rs::admin::router(caldav_rs::admin::AdminState {
+            app: state,
+            token: ADMIN_TOKEN.to_string(),
+        }),
         schema,
         url,
     }
