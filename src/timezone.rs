@@ -1,31 +1,20 @@
-//! Turning `TZID=` into an actual offset.
+//! `TZID=` to an offset.
 //!
-//! Until this existed, `DTSTART;TZID=Europe/Zurich:20260105T090000` was read
-//! as 09:00 UTC. The error was bounded -- at most the zone's offset -- and it
-//! was confined to the *index*, which only ever narrowed a range before the
-//! real filter ran. `<C:expand>` ended that confinement: it writes the
-//! instance times it computes into the response, so the offset reaches the
-//! client.
+//! Before this, `DTSTART;TZID=Europe/Zurich:20260105T090000` was read as
+//! 09:00 UTC. Harmless while confined to the index (which only narrows a
+//! range before the real filter); `<C:expand>` ended that, writing computed
+//! instance times into the response.
 //!
-//! Two sources, in that order:
+//! Two sources, in order:
+//! 1. TZID as an IANA name -- Apple, Google, Thunderbird, DAVx5 all emit
+//!    these, so it is nearly every real request. `chrono-tz` carries full
+//!    history: a 2019 meeting and today's can straddle a rule change.
+//! 2. The object's own VTIMEZONE -- Outlook/Exchange send `W. Europe
+//!    Standard Time`, never an IANA name, with the definition attached.
 //!
-//! 1. **The TZID as an IANA name.** Apple Calendar, Google, Thunderbird and
-//!    DAVx5 all emit `Europe/Zurich`, `America/New_York` and friends, so this
-//!    is the path nearly every real request takes. `chrono-tz` carries the
-//!    full history, which matters: a meeting in 2019 and the same meeting
-//!    today can sit on different sides of a rule change, and a server that
-//!    applies today's offset to both is wrong about the older one.
-//!
-//! 2. **The VTIMEZONE in the object itself.** Outlook and Exchange send
-//!    `W. Europe Standard Time`, which is not an IANA name and never will be,
-//!    and they ship the definition alongside. This reads the observances out
-//!    of it.
-//!
-//! What the second path does not do is handle a transition *inside* an
-//! ambiguous hour. When the clocks go back, 02:30 happens twice, and nothing
-//! in the iCalendar says which one was meant. The earlier is chosen, which is
-//! what `chrono`'s own `LocalResult` does and what every calendar client
-//! assumes.
+//! Not handled: a transition inside an ambiguous hour. 02:30 happens twice
+//! when clocks go back and iCalendar does not say which. Takes the earlier,
+//! matching `chrono`'s `LocalResult` and client expectation.
 
 use chrono::{DateTime, Duration, NaiveDateTime, TimeZone, Utc};
 use std::collections::HashMap;

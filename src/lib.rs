@@ -229,25 +229,18 @@ fn settle(r: Result<Response, Response>) -> Response {
 
 /// CORS a browser CalDAV client can actually use.
 ///
-/// Both servers surveyed before writing this ship CORS that cannot serve one.
-/// rustical has none at all. Stalwart answers *every* preflight with a fixed
-/// `POST, GET, PATCH, PUT, DELETE, HEAD, OPTIONS` -- measured, including when
-/// the request asked about `PROPFIND`. A browser reads that list, fails to
-/// find PROPFIND, and blocks discovery before it has begun.
-///
-/// Three separate things have to be right:
-///   * PROPFIND and REPORT in allow-methods, or discovery and sync never run
-///   * `Depth` and `If-Match` in allow-headers, or Depth:1 and conditional
-///     writes are refused at the preflight
+/// Four things must all be right, each failing at the preflight -- before
+/// the request is sent, so the server logs nothing:
+///   * PROPFIND, REPORT in allow-methods, or discovery and sync never run
+///   * `Depth`, `If-Match` in allow-headers, or Depth:1 and conditional
+///     writes are refused
+///   * `Destination` in allow-headers, or every COPY/MOVE is blocked and the
+///     methods look unimplemented
 ///   * `ETag` in expose-headers, or the client cannot read the version it
 ///     needs for its next conditional write
 ///
-/// COPY and MOVE add a fourth of exactly the same kind. `Destination` is
-/// mandatory on both methods, so a browser preflight that does not have it in
-/// allow-headers blocks every COPY and MOVE a browser client can make -- and
-/// blocks it before the request is sent, so the server logs nothing and the
-/// method looks unimplemented. Listing the methods without their headers
-/// would have been the more convincing version of the same bug.
+/// Both servers surveyed get this wrong: rustical ships no CORS; Stalwart
+/// answers every preflight with a fixed list omitting PROPFIND (measured).
 fn dav_cors() -> CorsLayer {
     use axum::http::{HeaderName, Method};
     CorsLayer::new()

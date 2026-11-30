@@ -1,24 +1,18 @@
 //! Provisioning, on a listener of its own.
 //!
-//! CalDAV has no notion of signing up: a client can create calendars
-//! (MKCALENDAR) and objects (PUT) once it can authenticate, but nothing in
-//! RFC 4791 creates the account that authenticates. That one gap is all this
-//! exists for. Calendar creation is deliberately *not* here -- the portal
-//! does it the same way any other client would, by speaking the protocol.
+//! RFC 4791 has no sign-up: a client can MKCALENDAR and PUT once it can
+//! authenticate, but nothing creates the account that authenticates. That
+//! gap is all this is for. Calendar creation stays out -- the portal speaks
+//! the protocol like any client.
 //!
-//! Two things keep it off the internet, and both are needed:
+//! Off the internet by two means, both needed:
+//! 1. Separate port. The Ingress routes `path: /` `pathType: Prefix`, so
+//!    anything on the main router is reachable from caldav.opendiy.vn; a
+//!    port it does not know is not reachable at all.
+//! 2. Bearer token, constant-time compared, so finding the port in-cluster
+//!    is not enough.
 //!
-//! 1. **A separate port.** The Ingress routes `path: /` with `pathType:
-//!    Prefix` to the service, so anything mounted on the main router is
-//!    reachable from caldav.opendiy.vn. A token on a public endpoint is one
-//!    mistake away from being the only thing between a leak and a stranger
-//!    minting principals; a port the Ingress does not know about is not
-//!    reachable to begin with.
-//! 2. **A bearer token**, compared in constant time, so that something inside
-//!    the cluster cannot provision just by finding the port.
-//!
-//! With no `ADMIN_TOKEN` set the listener is never started at all. A server
-//! with no token configured should have no admin surface, rather than an
+//! No `ADMIN_TOKEN` -> listener never starts. No admin surface beats an
 //! admin surface whose password is the empty string.
 
 use axum::extract::{Path, State};
@@ -56,27 +50,49 @@ pub fn router(state: AdminState) -> Router {
             "/admin/principals/{username}/password",
             post(set_password).get(get_password),
         )
+        .route(
+            "/admin/principals/{username}/usage",
+            axum::routing::get(usage),
+        )
         .with_state(state)
+}
+
+#[derive(Serialize)]
+pub struct Usage {
+    pub calendars: i64,
+    pub objects: i64,
+}
+
+/// Usage, for the portal's plan limits.
+///
+/// Counted here because this is where the events are: the portal maps Notion
+/// databases to calendars and notion-bridge moves rows, but neither holds the
+/// objects, so a count kept there is a second tally that drifts.
+async fn usage(
+    State(state): State<AdminState>,
+    Path(username): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Usage>, StatusCode> {
+    if !authorized(&headers, &state.token) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    match state.app.store.usage(&username).await {
+        Ok(Some((calendars, objects))) => Ok(Json(Usage { calendars, objects })),
+        Ok(None) => Err(StatusCode::NOT_FOUND),
+        Err(e) => {
+            tracing::error!(error = %e, "reading usage failed");
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    }
 }
 
 /// Read a principal's password back.
 ///
-/// This endpoint is the reason the password is stored as itself. The portal
-/// shows the credential again on `/me` and no longer keeps its own copy, so
-/// it has to be able to ask for it; with a hash here there would be nothing
-/// to answer with. See `migrations/0002`.
+/// Why the password is stored as itself: `/me` shows it again and the portal
+/// keeps no copy, so something has to answer. See `migrations/0002`.
 ///
-/// It lives on the provisioning listener, which the Ingress does not route.
-/// That separation carries more weight now than it did: 8099 is served at
-/// `path: /` with `pathType: Prefix`, so anything on the main router is
-/// reachable from the internet, and a bearer token would be the only thing
-/// between a leaked secret and a stranger reading every password on the
-/// server. 8100 is not in that path at all, and the listener does not start
-/// without `ADMIN_TOKEN`.
-///
-/// Nothing here is logged on the success path. An endpoint whose whole
-/// purpose is handing out credentials is the easiest place in a system to
-/// start writing them to stdout without noticing.
+/// Nothing logged on success -- an endpoint that hands out credentials is the
+/// easiest place to start writing them to stdout by accident.
 async fn get_password(
     State(state): State<AdminState>,
     Path(username): Path<String>,

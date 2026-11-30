@@ -1,46 +1,27 @@
-//! What this server is asked to do, and what it costs to answer.
+//! Instruments, each answering a question the outside cannot.
 //!
-//! Every instrument here exists because a specific question could not be
-//! answered from the outside. They are not a generic RED set.
-//!
-//! - `caldav.report.objects.considered` against
-//!   `caldav.report.objects.returned` is the one that matters most. A
-//!   `calendar-query` with a time-range uses the extent recorded on each row
-//!   to skip objects without parsing them, and the entire value of that
-//!   pre-filter is the gap between the two numbers. Nothing in the server
-//!   showed that gap: a query that opened every object in the collection and
-//!   a query that opened four looked identical from the log, from the status
-//!   code and from the response. Both are recorded as histograms rather than
-//!   plain counters so that one pathological request is visible as itself
-//!   rather than averaged into an afternoon.
-//!
-//! - `caldav.precondition.failed` counts 412s on their own. A 412 is a
-//!   lost update that did not happen -- the good outcome -- so it is not an
-//!   error and does not belong in an error rate. But a *rise* in it means two
-//!   clients are writing the same objects and each is undoing the other, and
-//!   that is invisible if 412 is filed under "4xx" next to the 404s that a
+//! - `report.objects.considered` vs `.returned` -- histograms, not counters,
+//!   so one pathological request stays visible as itself. The gap is the
+//!   entire value of the time-range pre-filter, and nothing else exposes it:
+//!   scanning the whole collection and scanning four rows look identical in
+//!   log, status and response.
+//! - `precondition.failed` -- 412 counted separately. A prevented lost
+//!   update, not an error; but a *rise* means two clients are overwriting
+//!   each other, which is invisible if filed under 4xx beside the 404s a
 //!   sync report produces by design.
+//! - `auth.verify.duration` -- verification alone, principal lookup
+//!   excluded. Was argon2 (~16ms on every request, since CalDAV clients hold
+//!   no session). Since migration 0002 it is a constant-time comparison, so
+//!   a flat near-zero here is the record that it stopped doing work.
+//! - `db.query.duration` -- per query name: "the database is slow" and
+//!   "`all_objects` is slow" are different problems.
 //!
-//! - `caldav.auth.verify.duration` is argon2 and nothing else. The default
-//!   Argon2id parameters cost roughly 16ms, every request carries Basic
-//!   credentials, and CalDAV clients do not hold sessions -- so that 16ms is
-//!   a floor under every PROPFIND and every REPORT this server will ever
-//!   answer. Folded into the handler's own duration it reads as the handler
-//!   being slow. Measured separately it reads as what it is: a constant, and
-//!   a deliberate one.
+//! Built once behind `OnceLock` over `global::meter`. Without
+//! `OTEL_EXPORTER_OTLP_ENDPOINT` that returns a no-op meter, so call sites
+//! need no feature flag and no branch.
 //!
-//! - `caldav.db.query.duration` is per query name, because "the database is
-//!   slow" and "`all_objects` is slow" are different problems.
-//!
-//! Instruments are built once behind a `OnceLock` over `global::meter`.
-//! When no meter provider has been installed -- which is what happens with no
-//! `OTEL_EXPORTER_OTLP_ENDPOINT` -- `global::meter` hands back a no-op meter
-//! and every call below becomes a cheap nothing. There is no feature flag and
-//! no branch at the call sites.
-//!
-//! Querying note, inherited from the other service in this cluster:
-//! OpenTelemetry maps the resource's `service.name` onto Prometheus's `job`
-//! label. Filter a dashboard with `job="caldav-rs"`, not `service_name=`.
+//! Dashboards: OTel maps `service.name` onto Prometheus's `job`. Filter
+//! `job="caldav-rs"`, not `service_name=`.
 
 use opentelemetry::metrics::{Counter, Histogram};
 use opentelemetry::{global, KeyValue};
@@ -127,8 +108,9 @@ fn instruments() -> &'static Instruments {
                 .f64_histogram("caldav.auth.verify.duration")
                 .with_unit("s")
                 .with_description(
-                    "Argon2id password verification only, excluding the principal lookup. A \
-                     known ~16ms floor on every authenticated request.",
+                    "Password verification only, excluding the principal lookup. \
+                     A constant-time comparison since migration 0002; was argon2 \
+                     at a ~16ms floor before that.",
                 )
                 .with_boundaries(SECONDS.to_vec())
                 .build(),
@@ -220,9 +202,9 @@ pub fn report(kind: &'static str, considered: u64, returned: u64) {
     instruments().report_returned.record(returned, &labels);
 }
 
-/// Argon2 verification, on its own. `matched` rather than the username: who
-/// failed to log in is a log question, and a username in a label is both
-/// personal data and unbounded cardinality.
+/// Verification only. `matched` rather than the username: who failed to log
+/// in is a log question, and a username in a label is personal data and
+/// unbounded cardinality.
 pub fn auth_verify(seconds: f64, matched: bool) {
     instruments().auth_verify_duration.record(
         seconds,

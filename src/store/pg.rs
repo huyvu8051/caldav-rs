@@ -65,6 +65,33 @@ impl Store {
         Ok(())
     }
 
+    /// How many objects and calendars a principal has.
+    ///
+    /// For the portal's plan limits. It has to live here because this is
+    /// where the events are: the portal records which Notion database maps to
+    /// which calendar, and `notion-bridge` moves rows between the two, but
+    /// neither of them holds the objects to count. Asking the service that
+    /// stores them is one query rather than a tally kept in step by hand.
+    ///
+    /// `None` when there is no such principal, so a caller can tell "nothing
+    /// synced yet" from "no account", which are different answers to a
+    /// question about somebody's plan.
+    pub async fn usage(&self, username: &str) -> Result<Option<(i64, i64)>> {
+        let _t = crate::metrics::DbTimer::new("usage");
+        let row = sqlx::query(
+            "SELECT
+                 (SELECT count(*) FROM calendar WHERE principal_id = p.id) AS calendars,
+                 (SELECT count(*) FROM calendar_object o
+                   JOIN calendar c ON c.id = o.calendar_id
+                  WHERE c.principal_id = p.id) AS objects
+             FROM principal p WHERE p.username = $1",
+        )
+        .bind(username)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| (r.get("calendars"), r.get("objects"))))
+    }
+
     pub async fn principal(&self, username: &str) -> Result<Option<Principal>> {
         let _t = crate::metrics::DbTimer::new("principal");
         let row = sqlx::query(
@@ -132,8 +159,8 @@ impl Store {
         Ok(row.map(|r| r.get("id")))
     }
 
-    /// Replace a principal's password hash. `false` when there is no such
-    /// principal -- the caller needs to tell "rotated" from "rotated nothing".
+    /// Replace a principal's password. `false` when there is no such
+    /// principal: the caller must tell "rotated" from "rotated nothing".
     pub async fn set_password(&self, username: &str, password: &str) -> Result<bool> {
         let _t = crate::metrics::DbTimer::new("set_password");
         let done = sqlx::query("UPDATE principal SET password = $2 WHERE username = $1")
@@ -277,31 +304,24 @@ impl Store {
     /// Writes the object and appends to the change log in one transaction, so
     /// an object can never exist without the sync-collection entry that tells
     /// clients about it.
-    /// The bounds are derived here rather than passed in.
-    ///
-    /// They used to be a parameter, and the row was marked trustworthy
-    /// whatever arrived -- so a caller that handed over the master
-    /// component's own dates, instead of the whole object's extent, produced
-    /// a row that looked authoritative and said a weekly meeting ends after
-    /// its first occurrence. Queries then skipped it from every later week.
-    /// Computing them from the body that is being stored makes the two
-    /// impossible to disagree.
+    /// Bounds derived here, not passed in. As a parameter they were trusted
+    /// whatever arrived: a caller passing the master component's dates rather
+    /// than the object's full extent produced an authoritative-looking row
+    /// saying a weekly meeting ends after its first occurrence, and queries
+    /// skipped it from every later week.
     /// Writes only if the resource still carries `if_match`, deciding that
     /// inside the same transaction as the write.
     ///
     /// `Ok(None)` means the precondition failed and nothing was written.
     ///
-    /// Checking the ETag in the handler and writing here is two transactions,
-    /// and between them any number of other writers can do the same thing --
-    /// so twenty clients holding the same tag all pass the check and all
-    /// write, and nineteen updates are lost with every one of them told 204.
-    /// It never shows up in a sequential test, which is why it survived 227
-    /// of them.
+    /// Checking the ETag in the handler and writing here would be two
+    /// transactions: twenty clients holding the same tag all pass the check,
+    /// all write, nineteen updates lost and every one told 204. Invisible to
+    /// sequential tests -- it survived 227 of them.
     ///
-    /// `SELECT … FOR UPDATE` is what makes the check and the write one
-    /// decision: the row is held from the moment it is read until the
-    /// transaction ends, so the second writer reads the first one's result
-    /// rather than the state they both started from.
+    /// `SELECT … FOR UPDATE` makes check and write one decision: the row is
+    /// held from read until commit, so the second writer sees the first
+    /// one's result.
     pub async fn put_object_if_match(
         &self,
         calendar_id: i64,
