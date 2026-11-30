@@ -41,8 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let [_, username, password, rest @ ..] = args.as_slice() else {
             return Err("usage: caldav-rs adduser <username> <password> [calendar-name]".into());
         };
-        let hash = caldav_rs::auth::hash_password(password);
-        let id = store.create_principal(username, username, &hash).await?;
+        let id = store.create_principal(username, username, password).await?;
         let calendar = rest.first().map(String::as_str).unwrap_or("personal");
         store.create_calendar(id, calendar, calendar, None).await?;
         println!("created {username} with calendar /calendars/{username}/{calendar}/");

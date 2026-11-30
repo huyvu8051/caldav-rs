@@ -25,7 +25,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::AppState;
 
@@ -43,7 +43,7 @@ pub struct CreatePrincipal {
     pub display_name: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct SetPassword {
     pub password: String,
 }
@@ -52,8 +52,49 @@ pub fn router(state: AdminState) -> Router {
     Router::new()
         .route("/healthz", axum::routing::get(|| async { "ok" }))
         .route("/admin/principals", post(create_principal))
-        .route("/admin/principals/{username}/password", post(set_password))
+        .route(
+            "/admin/principals/{username}/password",
+            post(set_password).get(get_password),
+        )
         .with_state(state)
+}
+
+/// Read a principal's password back.
+///
+/// This endpoint is the reason the password is stored as itself. The portal
+/// shows the credential again on `/me` and no longer keeps its own copy, so
+/// it has to be able to ask for it; with a hash here there would be nothing
+/// to answer with. See `migrations/0002`.
+///
+/// It lives on the provisioning listener, which the Ingress does not route.
+/// That separation carries more weight now than it did: 8099 is served at
+/// `path: /` with `pathType: Prefix`, so anything on the main router is
+/// reachable from the internet, and a bearer token would be the only thing
+/// between a leaked secret and a stranger reading every password on the
+/// server. 8100 is not in that path at all, and the listener does not start
+/// without `ADMIN_TOKEN`.
+///
+/// Nothing here is logged on the success path. An endpoint whose whole
+/// purpose is handing out credentials is the easiest place in a system to
+/// start writing them to stdout without noticing.
+async fn get_password(
+    State(state): State<AdminState>,
+    Path(username): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<SetPassword>, StatusCode> {
+    if !authorized(&headers, &state.token) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    match state.app.store.principal(&username).await {
+        Ok(Some(p)) => Ok(Json(SetPassword {
+            password: p.password,
+        })),
+        Ok(None) => Err(StatusCode::NOT_FOUND),
+        Err(e) => {
+            tracing::error!(error = %e, "reading a principal failed");
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    }
 }
 
 /// Constant-time, because a byte-by-byte comparison that returns early leaks
@@ -97,11 +138,10 @@ async fn create_principal(
         return Err(StatusCode::BAD_REQUEST);
     }
     let display = body.display_name.as_deref().unwrap_or(&body.username);
-    let hash = crate::auth::hash_password(&body.password);
     match state
         .app
         .store
-        .insert_principal(&body.username, display, &hash)
+        .insert_principal(&body.username, display, &body.password)
         .await
     {
         Ok(Some(id)) => Ok((
@@ -129,8 +169,12 @@ async fn set_password(
     if body.password.is_empty() {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let hash = crate::auth::hash_password(&body.password);
-    match state.app.store.set_password_hash(&username, &hash).await {
+    match state
+        .app
+        .store
+        .set_password(&username, &body.password)
+        .await
+    {
         Ok(true) => Ok(StatusCode::NO_CONTENT),
         Ok(false) => Err(StatusCode::NOT_FOUND),
         Err(e) => {

@@ -22,42 +22,40 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap) -> Option<Princ
     let (user, password) = pair.split_once(':')?;
 
     let principal = state.store.principal(user).await.ok()??;
-    // Timed here rather than inside `verify`, because the principal lookup
-    // above is deliberately outside the measurement. This instrument exists
-    // to say what argon2 alone costs on every single request; a database
-    // round trip folded into it would answer a different question and hide
-    // the constant that makes the floor a floor.
+    // Still measured, though a string comparison is now the whole of it. The
+    // instrument used to answer "what does argon2 cost on every request"; it
+    // now answers "is anything here slow", and the answer being a flat
+    // near-zero is itself the record that verification stopped doing work.
     let started = std::time::Instant::now();
-    let matched = verify(password, &principal.password_hash);
+    let matched = verify(password, &principal.password);
     crate::metrics::auth_verify(started.elapsed().as_secs_f64(), matched);
     matched.then_some(principal)
 }
 
-/// Argon2id against a PHC string. The work factor lives in the stored hash,
-/// so raising it later applies to new passwords without a migration and old
-/// ones keep verifying.
+/// Compare the presented password with the stored one.
+///
+/// Passwords are stored as themselves -- see `migrations/0002` for why that
+/// was chosen and what it costs. Verification is therefore a comparison, not
+/// a derivation.
+///
+/// Constant-time all the same. The timing of a byte-by-byte comparison leaks
+/// how long a shared prefix is, which over enough attempts recovers the
+/// password one character at a time, and that attack does not care that the
+/// stored form happens to be plaintext.
+///
+/// A row still holding an argon2 string from before the change simply never
+/// matches: `$argon2id$...` is not anybody's password. Those principals fail
+/// with 401 until they are provisioned again, which is the loud outcome
+/// rather than the silent one.
 fn verify(password: &str, stored: &str) -> bool {
-    use argon2::Argon2;
-    use password_hash::{PasswordHash, PasswordVerifier};
-    let Ok(parsed) = PasswordHash::new(stored) else {
-        // Not a PHC string: a row written before hashing existed, or
-        // corrupted. Refused rather than compared -- falling back to a plain
-        // comparison is how a "temporary" plaintext path becomes permanent.
+    use subtle::ConstantTimeEq;
+    // Lengths differing is already observable from the response, so comparing
+    // them directly costs nothing that is not already public -- and `ct_eq`
+    // requires equal-length slices.
+    if password.len() != stored.len() {
         return false;
-    };
-    Argon2::default()
-        .verify_password(password.as_bytes(), &parsed)
-        .is_ok()
-}
-
-pub fn hash_password(password: &str) -> String {
-    use argon2::Argon2;
-    use password_hash::{PasswordHasher, SaltString};
-    let salt = SaltString::generate(&mut rand_core::OsRng);
-    Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
-        .expect("argon2 hashing cannot fail for a valid salt")
-        .to_string()
+    }
+    password.as_bytes().ct_eq(stored.as_bytes()).into()
 }
 
 #[cfg(test)]
@@ -65,18 +63,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_password_verifies_against_its_own_hash_and_nothing_else() {
-        let hash = hash_password("hunter2");
-        assert!(verify("hunter2", &hash));
-        assert!(!verify("hunter3", &hash));
-        // Two hashes of the same password differ: the salt is doing its job.
-        assert_ne!(hash, hash_password("hunter2"));
+    fn a_password_verifies_against_itself_and_nothing_else() {
+        assert!(verify("hunter2", "hunter2"));
+        assert!(!verify("hunter3", "hunter2"));
+        assert!(!verify("", "hunter2"));
+        assert!(!verify("hunter2", ""));
     }
 
     #[test]
-    fn a_plaintext_row_is_refused_rather_than_compared() {
-        // The alternative is a fallback that quietly accepts plaintext
-        // forever.
-        assert!(!verify("hunter2", "hunter2"));
+    fn a_prefix_is_not_enough() {
+        // The case the constant-time comparison exists for: without it the
+        // time taken grows with the length of the shared prefix, and that is
+        // the signal an attacker walks the password one character at a time.
+        assert!(!verify("hunter", "hunter2"));
+        assert!(!verify("hunter22", "hunter2"));
+    }
+
+    #[test]
+    fn a_row_left_holding_an_argon2_string_never_matches() {
+        // Rows written before migration 0002. Nobody's password is a PHC
+        // string, so these fail closed and the principal is re-provisioned --
+        // rather than the old hash being accepted as if it were a password.
+        let old = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$aGFzaA";
+        assert!(!verify("hunter2", old));
+        assert!(!verify("", old));
     }
 }

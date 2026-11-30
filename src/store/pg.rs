@@ -34,7 +34,21 @@ impl Store {
     }
 
     pub async fn migrate(&self) -> Result<()> {
-        let sql = include_str!("../../migrations/0001_init.sql");
+        // Every file, in order, on every startup. There is no migration
+        // table and no version row: each file has to be safe to replay, which
+        // 0001 gets from `CREATE TABLE IF NOT EXISTS` and 0002 has to get
+        // from an explicit guard, since `ALTER TABLE ... RENAME` would fail
+        // on the second boot.
+        //
+        // Adding a file here is easy to forget -- 0002 was written, compiled
+        // and committed to the directory while this line still named only
+        // 0001, so the rename never ran and the first test to insert a
+        // principal failed with `column "password" does not exist`.
+        let sql = concat!(
+            include_str!("../../migrations/0001_init.sql"),
+            "\n",
+            include_str!("../../migrations/0002_plaintext_password.sql"),
+        );
         let mut tx = self.pool.begin().await?;
         // Both replicas run this at startup, and `CREATE TABLE IF NOT EXISTS`
         // does not make the loser wait -- Postgres resolves the race by
@@ -54,7 +68,7 @@ impl Store {
     pub async fn principal(&self, username: &str) -> Result<Option<Principal>> {
         let _t = crate::metrics::DbTimer::new("principal");
         let row = sqlx::query(
-            "SELECT id, username, display_name, password_hash FROM principal WHERE username = $1",
+            "SELECT id, username, display_name, password FROM principal WHERE username = $1",
         )
         .bind(username)
         .fetch_optional(&self.pool)
@@ -63,7 +77,7 @@ impl Store {
             id: r.get("id"),
             username: r.get("username"),
             display_name: r.get("display_name"),
-            password_hash: r.get("password_hash"),
+            password: r.get("password"),
         }))
     }
 
@@ -71,18 +85,18 @@ impl Store {
         &self,
         username: &str,
         display_name: &str,
-        password_hash: &str,
+        password: &str,
     ) -> Result<i64> {
         let _t = crate::metrics::DbTimer::new("create_principal");
         let row = sqlx::query(
-            "INSERT INTO principal (username, display_name, password_hash)
+            "INSERT INTO principal (username, display_name, password)
              VALUES ($1, $2, $3)
              ON CONFLICT (username) DO UPDATE SET display_name = EXCLUDED.display_name
              RETURNING id",
         )
         .bind(username)
         .bind(display_name)
-        .bind(password_hash)
+        .bind(password)
         .fetch_one(&self.pool)
         .await?;
         Ok(row.get("id"))
@@ -101,18 +115,18 @@ impl Store {
         &self,
         username: &str,
         display_name: &str,
-        password_hash: &str,
+        password: &str,
     ) -> Result<Option<i64>> {
         let _t = crate::metrics::DbTimer::new("insert_principal");
         let row = sqlx::query(
-            "INSERT INTO principal (username, display_name, password_hash)
+            "INSERT INTO principal (username, display_name, password)
              VALUES ($1, $2, $3)
              ON CONFLICT (username) DO NOTHING
              RETURNING id",
         )
         .bind(username)
         .bind(display_name)
-        .bind(password_hash)
+        .bind(password)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|r| r.get("id")))
@@ -120,11 +134,11 @@ impl Store {
 
     /// Replace a principal's password hash. `false` when there is no such
     /// principal -- the caller needs to tell "rotated" from "rotated nothing".
-    pub async fn set_password_hash(&self, username: &str, password_hash: &str) -> Result<bool> {
-        let _t = crate::metrics::DbTimer::new("set_password_hash");
-        let done = sqlx::query("UPDATE principal SET password_hash = $2 WHERE username = $1")
+    pub async fn set_password(&self, username: &str, password: &str) -> Result<bool> {
+        let _t = crate::metrics::DbTimer::new("set_password");
+        let done = sqlx::query("UPDATE principal SET password = $2 WHERE username = $1")
             .bind(username)
-            .bind(password_hash)
+            .bind(password)
             .execute(&self.pool)
             .await?;
         Ok(done.rows_affected() > 0)

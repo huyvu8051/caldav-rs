@@ -18,8 +18,9 @@ CREATE TABLE IF NOT EXISTS principal (
     id            bigserial PRIMARY KEY,
     username      text NOT NULL UNIQUE,
     display_name  text NOT NULL DEFAULT '',
-    -- argon2/pbkdf2 PHC string. Never the password.
-    password_hash text NOT NULL,
+    -- The password itself, not a hash of it, and named for what it holds.
+    -- See migrations/0002 for why, and for what that costs.
+    password      text NOT NULL,
     created_at    timestamptz NOT NULL DEFAULT now()
 );
 

@@ -143,9 +143,8 @@ pub async fn app() -> TestDb {
     let store = Store::new(pool);
     store.migrate().await.unwrap();
 
-    let hash = caldav_rs::auth::hash_password("hunter2");
     let pid = store
-        .create_principal("alice", "Alice", &hash)
+        .create_principal("alice", "Alice", "hunter2")
         .await
         .unwrap();
     let cid = store

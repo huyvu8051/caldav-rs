@@ -15,7 +15,7 @@ pub struct Principal {
     pub id: i64,
     pub username: String,
     pub display_name: String,
-    pub password_hash: String,
+    pub password: String,
 }
 
 #[derive(Debug, Clone)]
