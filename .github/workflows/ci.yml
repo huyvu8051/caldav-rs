@@ -31,9 +31,95 @@ jobs:
           DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/caldav
         run: cargo test
 
+  # Apple's own CalDAVTester files, run against a live server.
+  #
+  # `tests/conformance/run.py` has been in the repository since early on and
+  # had never run anywhere: it needs $CALDAVTESTER pointing at a checkout, no
+  # checkout existed on any machine, and CI ran only fmt/clippy/test. A suite
+  # that never executes is worse than no suite, because it reads as coverage.
+  #
+  # What it buys that `cargo test` cannot: the request bodies are Apple's, not
+  # ours. Every XML fixture written by hand in this repo spelled its namespace
+  # prefixes the conventional way, so the parser's prefix handling was only
+  # ever tested against the shape its own author had in mind -- and shipped a
+  # bug that made Calendar.app unable to create an account at all.
+  conformance:
+    name: CalDAVTester
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: caldav
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+        ports: ["5432:5432"]
+    env:
+      DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/caldav
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      - name: Create the account the suite expects
+        run: ./target/release/caldav-rs adduser alice hunter2 work
+      - name: Start the server
+        run: |
+          BIND=127.0.0.1:8099 ./target/release/caldav-rs &
+          for _ in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8099/healthz >/dev/null && exit 0
+            sleep 1
+          done
+          echo "server never became healthy" >&2
+          exit 1
+      - name: Fetch the suite
+        # The repository was archived in 2024, so HEAD does not move and a
+        # shallow clone is reproducible.
+        run: git clone --depth 1 https://github.com/apple/ccs-caldavtester
+      # Measured on first run, 2026-11-30: 26 of the four default suites fail.
+      # They are real gaps -- scheduling, GET on collections, conditional GET
+      # -- not flakes, and fixing them is its own piece of work.
+      #
+      # So this gates on the baseline rather than on zero. A green suite is not
+      # available today; what *is* available is "no worse than today", and that
+      # stops the next regression without requiring 26 fixes first. Lower these
+      # numbers as the gaps close; the job fails if any of them is exceeded,
+      # and also if a number is beaten, because a stale baseline silently stops
+      # protecting the thing it was raised for.
+      - name: Run it
+        run: |
+          set -u
+          declare -A BASELINE=(
+            [propfind.xml]=8
+            [current-user-principal.xml]=2
+            [ctag.xml]=6
+            [get.xml]=10
+          )
+          worse=0
+          for suite in "${!BASELINE[@]}"; do
+            out=$(python3 tests/conformance/run.py \
+                    --tests "$PWD/ccs-caldavtester" \
+                    --base http://127.0.0.1:8099 \
+                    --user alice --password hunter2 --calendar work \
+                    --suite "$suite" 2>&1) || true
+            echo "$out"
+            got=$(echo "$out" | sed -n 's/.*[0-9]* passed, \([0-9]*\) failed.*/\1/p' | tail -1)
+            want=${BASELINE[$suite]}
+            if [ "${got:-999}" -gt "$want" ]; then
+              echo "::error::$suite regressed: $got failures, baseline $want"
+              worse=1
+            elif [ "${got:-999}" -lt "$want" ]; then
+              echo "::error::$suite improved to $got failures -- lower the baseline from $want"
+              worse=1
+            fi
+          done
+          exit $worse
+
   image:
     name: Build & Push
-    needs: test
+    needs: [test, conformance]
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
