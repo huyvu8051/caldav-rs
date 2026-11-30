@@ -52,8 +52,30 @@ impl Drop for OtelGuard {
 }
 
 fn env_filter() -> tracing_subscriber::EnvFilter {
-    tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "info,sqlx=warn".into())
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info,sqlx=warn".into());
+
+    // `CALDAV_WIRE_LOG` has to raise its own module's level or it does
+    // nothing at all.
+    //
+    // The wire layer logs at DEBUG, and every deployment of this server runs
+    // at `info`. So setting the variable installed the middleware -- which
+    // buffers both bodies in order to log them -- and then discarded every
+    // line it produced. The startup banner said "every request and response
+    // body is going to the log" while the log stayed empty, which is the
+    // worst of the three possible outcomes: the cost was paid, the evidence
+    // was not collected, and the operator was told otherwise.
+    //
+    // Found while debugging a real interop failure, where it cost an hour of
+    // looking at an empty file. Nobody sets this variable and wants silence.
+    if crate::wire::enabled() {
+        return filter.add_directive(
+            "caldav_rs::wire=debug"
+                .parse()
+                .expect("a literal directive parses"),
+        );
+    }
+    filter
 }
 
 /// Installs the subscriber, and the OTLP pipeline when one is configured.

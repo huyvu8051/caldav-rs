@@ -5,12 +5,27 @@
 //! way -- having the exact bytes under control is worth more here than a
 //! serialiser.
 //!
-//! All namespace prefixes are declared once on the root element. Clients cope
-//! far better with that than with per-element declarations, and it is what
-//! every established server emits.
+//! Output declares all namespace prefixes once on the root element. Clients
+//! cope far better with that than with per-element declarations, and it is
+//! what every established server emits.
+//!
+//! **Input makes no such assumption, and must not.** A prefix is a label the
+//! client picks; only the namespace it is bound to carries meaning. Parsing
+//! used to resolve prefixes by *guessing* from a table of conventional
+//! spellings (`d`, `D`, `c`, `C`, ...) with everything else falling through
+//! to `DAV:`. macOS writes `<B:calendar-home-set xmlns:B="...caldav"/>` --
+//! prefixes assigned A, B, C in order, declared on the element that uses
+//! them -- so every CalDAV property it asked for resolved to `DAV:`, matched
+//! nothing, and came back `404`. The visible symptom was Calendar.app
+//! refusing an account with "No calendar home was specified", which reads
+//! like a missing property and was a misparsed one.
+//!
+//! `NsReader` resolves prefixes against the declarations actually in scope,
+//! which is the only thing that is correct.
 
 use quick_xml::events::Event;
-use quick_xml::Reader;
+use quick_xml::name::{QName, ResolveResult};
+use quick_xml::NsReader;
 
 use crate::ical;
 
@@ -69,7 +84,7 @@ pub fn parse_propfind(body: &str) -> Result<PropfindBody, XmlError> {
     if body.trim().is_empty() {
         return Ok(PropfindBody::AllProp);
     }
-    let mut reader = Reader::from_str(body);
+    let mut reader = NsReader::from_str(body);
     reader.config_mut().trim_text(true);
 
     let mut in_prop = false;
@@ -79,7 +94,7 @@ pub fn parse_propfind(body: &str) -> Result<PropfindBody, XmlError> {
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
-                let (ns, local) = split_qname(e.name().as_ref(), &reader, &e)?;
+                let (ns, local) = split_qname(e.name(), &reader)?;
                 match (found_root, local.as_str()) {
                     (false, "propfind") => found_root = true,
                     (false, other) => {
@@ -102,11 +117,7 @@ pub fn parse_propfind(body: &str) -> Result<PropfindBody, XmlError> {
                 }
             }
             Ok(Event::End(e)) => {
-                let (_, local) = split_qname(
-                    e.name().as_ref(),
-                    &reader,
-                    &quick_xml::events::BytesStart::new(""),
-                )?;
+                let (_, local) = split_qname(e.name(), &reader)?;
                 if local == "prop" {
                     in_prop = false;
                 }
@@ -131,7 +142,7 @@ pub fn parse_propfind(body: &str) -> Result<PropfindBody, XmlError> {
 /// and no data -- a request that looks entirely successful and answers
 /// nothing.
 pub fn parse_report_props(body: &str) -> Vec<PropName> {
-    let mut reader = Reader::from_str(body);
+    let mut reader = NsReader::from_str(body);
     reader.config_mut().trim_text(true);
     let mut props = Vec::new();
     // Nesting depth below <prop>. Only its direct children are property
@@ -145,7 +156,7 @@ pub fn parse_report_props(body: &str) -> Vec<PropName> {
             // Empty is a self-closing element: it opens and closes at once,
             // so it never changes the depth.
             Ok(Event::Empty(e)) => {
-                let Ok((ns, local)) = split_qname(e.name().as_ref(), &reader, &e) else {
+                let Ok((ns, local)) = split_qname(e.name(), &reader) else {
                     continue;
                 };
                 if below == Some(0) {
@@ -153,7 +164,7 @@ pub fn parse_report_props(body: &str) -> Vec<PropName> {
                 }
             }
             Ok(Event::Start(e)) => {
-                let Ok((ns, local)) = split_qname(e.name().as_ref(), &reader, &e) else {
+                let Ok((ns, local)) = split_qname(e.name(), &reader) else {
                     continue;
                 };
                 match below {
@@ -197,7 +208,7 @@ pub fn parse_report_props(body: &str) -> Vec<PropName> {
 /// An absent or childless `<calendar-data/>` yields the default view, which
 /// `ical::render` answers with the stored object unchanged.
 pub fn parse_calendar_data(body: &str) -> ical::CalendarView {
-    let mut reader = Reader::from_str(body);
+    let mut reader = NsReader::from_str(body);
     reader.config_mut().trim_text(true);
 
     let mut view = ical::CalendarView::default();
@@ -320,7 +331,7 @@ fn attr(e: &quick_xml::events::BytesStart, name: &str) -> String {
 
 /// Hrefs out of a `calendar-multiget`, in document order.
 pub fn parse_multiget(body: &str) -> Result<(Vec<PropName>, Vec<String>), XmlError> {
-    let mut reader = Reader::from_str(body);
+    let mut reader = NsReader::from_str(body);
     reader.config_mut().trim_text(true);
 
     let mut props = Vec::new();
@@ -331,7 +342,7 @@ pub fn parse_multiget(body: &str) -> Result<(Vec<PropName>, Vec<String>), XmlErr
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
-                let (ns, local) = split_qname(e.name().as_ref(), &reader, &e)?;
+                let (ns, local) = split_qname(e.name(), &reader)?;
                 match local.as_str() {
                     "prop" => in_prop = true,
                     "href" => in_href = true,
@@ -364,30 +375,45 @@ pub fn parse_multiget(body: &str) -> Result<(Vec<PropName>, Vec<String>), XmlErr
     Ok((props, hrefs))
 }
 
-/// `{ns}local` for an element, resolving the prefix against the declarations
-/// in scope. quick-xml hands back the raw qname, so the namespace has to be
-/// resolved from the element's own attributes and the reader's stack.
-fn split_qname(
-    raw: &[u8],
-    _reader: &Reader<&[u8]>,
-    _start: &quick_xml::events::BytesStart,
-) -> Result<(String, String), XmlError> {
-    let s = std::str::from_utf8(raw).map_err(|e| XmlError::Parse(e.to_string()))?;
-    let (prefix, local) = match s.split_once(':') {
-        Some((p, l)) => (p, l),
-        None => ("", s),
+/// `(ns, local)` for an element, resolved against the namespace declarations
+/// actually in scope at that point in the document.
+///
+/// The resolution is `NsReader`'s, not ours: it tracks `xmlns` declarations
+/// on every element, not only the root, which is what a prefix means in XML
+/// and what Apple's clients rely on.
+fn split_qname(name: QName<'_>, reader: &NsReader<&[u8]>) -> Result<(String, String), XmlError> {
+    let (resolved, local) = reader.resolve_element(name);
+    let local = std::str::from_utf8(local.as_ref())
+        .map_err(|e| XmlError::Parse(e.to_string()))?
+        .to_string();
+
+    let ns = match resolved {
+        ResolveResult::Bound(ns) => std::str::from_utf8(ns.as_ref())
+            .map_err(|e| XmlError::Parse(e.to_string()))?
+            .to_string(),
+        // No prefix and no default namespace in scope. RFC 4918 bodies are
+        // always in `DAV:`, and a client that omits the declaration still
+        // means it.
+        ResolveResult::Unbound => NS_DAV.to_string(),
+        // A prefix that was used but never declared: malformed. Guessing from
+        // the conventional spellings is kept *only* here, where the
+        // alternative is rejecting a request whose intent is obvious. It is a
+        // concession to broken clients, not the resolution path -- that
+        // distinction is the whole bug this function used to have.
+        ResolveResult::Unknown(prefix) => conventional_ns(&prefix).to_string(),
     };
-    // The prefixes clients actually use are conventional, and the alternative
-    // -- a full namespace-resolving reader -- buys nothing here because the
-    // set of namespaces CalDAV uses is closed and known.
-    let ns = match prefix {
+    Ok((ns, local))
+}
+
+/// Last-resort namespace for an undeclared prefix. See `split_qname`.
+fn conventional_ns(prefix: &[u8]) -> &'static str {
+    match std::str::from_utf8(prefix).unwrap_or("") {
         "" | "d" | "D" | "dav" => NS_DAV,
         "c" | "C" | "cal" | "caldav" => NS_CALDAV,
         "cs" | "CS" => NS_CS,
         "i" | "I" | "ical" | "ca" => NS_ICAL,
         _ => NS_DAV,
-    };
-    Ok((ns.to_string(), local.to_string()))
+    }
 }
 
 fn local_of(raw: &[u8]) -> &str {
@@ -399,7 +425,7 @@ fn local_of(raw: &[u8]) -> &str {
 /// with their text values. `<remove>` is parsed as setting the empty string,
 /// which is how every property this server stores behaves when cleared.
 pub fn parse_proppatch(body: &str) -> Result<Vec<(PropName, String)>, XmlError> {
-    let mut reader = Reader::from_str(body);
+    let mut reader = NsReader::from_str(body);
     reader.config_mut().trim_text(true);
 
     let mut out: Vec<(PropName, String)> = Vec::new();
@@ -410,7 +436,7 @@ pub fn parse_proppatch(body: &str) -> Result<Vec<(PropName, String)>, XmlError> 
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
-                let (ns, local) = split_qname(e.name().as_ref(), &reader, &e)?;
+                let (ns, local) = split_qname(e.name(), &reader)?;
                 match local.as_str() {
                     "prop" => in_prop = true,
                     "set" | "remove" | "propertyupdate" | "mkcalendar" => {}
@@ -422,7 +448,7 @@ pub fn parse_proppatch(body: &str) -> Result<Vec<(PropName, String)>, XmlError> 
                 }
             }
             Ok(Event::Empty(e)) => {
-                let (ns, local) = split_qname(e.name().as_ref(), &reader, &e)?;
+                let (ns, local) = split_qname(e.name(), &reader)?;
                 if in_prop && !matches!(local.as_str(), "prop" | "set" | "remove") {
                     out.push((PropName { ns, local }, String::new()));
                 }
@@ -454,7 +480,7 @@ pub fn parse_proppatch(body: &str) -> Result<Vec<(PropName, String)>, XmlError> 
 /// The `<sync-token>` a sync-collection report carries. Empty or absent means
 /// an initial sync.
 pub fn parse_sync_token_request(body: &str) -> Option<String> {
-    let mut reader = Reader::from_str(body);
+    let mut reader = NsReader::from_str(body);
     reader.config_mut().trim_text(true);
     let mut in_token = false;
     loop {
@@ -674,6 +700,74 @@ mod tests {
             PropfindBody::Prop(vec![
                 PropName::caldav("calendar-home-set"),
                 PropName::dav("displayname"),
+            ])
+        );
+    }
+
+    /// The body macOS actually sends, copied verbatim off the wire.
+    ///
+    /// Every test above this one spells its prefixes the conventional way --
+    /// `d`, `D`, `c`, `C` -- which is exactly the set the old prefix-guessing
+    /// table happened to know. The guessing table's fallback arm therefore had
+    /// no coverage at all, and the suite stayed green while Calendar.app could
+    /// not create an account.
+    ///
+    /// Two independent things here are what a self-written fixture does not
+    /// think to do:
+    ///   * prefixes are assigned `A`, `B`, `C` in order of first use, and
+    ///     declared on the element that uses them rather than on the root;
+    ///   * `C` is bound to **calendarserver**, not CalDAV -- so a table that
+    ///     maps `C` to CalDAV gets these wrong in the other direction too.
+    #[test]
+    fn reads_the_body_macos_actually_sends() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<A:propfind xmlns:A="DAV:">
+<A:prop>
+<B:calendar-home-set xmlns:B="urn:ietf:params:xml:ns:caldav"/>
+<A:current-user-principal/>
+<C:notification-URL xmlns:C="http://calendarserver.org/ns/"/>
+<A:principal-URL/>
+</A:prop>
+</A:propfind>"#;
+        assert_eq!(
+            parse_propfind(xml).unwrap(),
+            PropfindBody::Prop(vec![
+                PropName::caldav("calendar-home-set"),
+                PropName::dav("current-user-principal"),
+                PropName::new(NS_CS, "notification-URL"),
+                PropName::dav("principal-URL"),
+            ])
+        );
+    }
+
+    /// A prefix is a label, so any label must work. `Q7` is bound to CalDAV
+    /// here and nothing else in the document hints at that.
+    #[test]
+    fn an_arbitrary_prefix_resolves_by_its_declaration() {
+        let xml = r#"<Q7:propfind xmlns:Q7="DAV:" xmlns:zz="urn:ietf:params:xml:ns:caldav">
+            <Q7:prop><zz:calendar-home-set/><Q7:displayname/></Q7:prop></Q7:propfind>"#;
+        assert_eq!(
+            parse_propfind(xml).unwrap(),
+            PropfindBody::Prop(vec![
+                PropName::caldav("calendar-home-set"),
+                PropName::dav("displayname"),
+            ])
+        );
+    }
+
+    /// The same local name under two namespaces, told apart only by the
+    /// declarations. A table keyed on the prefix spelling cannot do this at
+    /// all: both would resolve the same way.
+    #[test]
+    fn the_same_local_name_in_two_namespaces_stays_distinct() {
+        let xml = r#"<x:propfind xmlns:x="DAV:" xmlns:p="urn:ietf:params:xml:ns:caldav"
+                                 xmlns:q="http://apple.com/ns/ical/">
+            <x:prop><p:calendar-color/><q:calendar-color/></x:prop></x:propfind>"#;
+        assert_eq!(
+            parse_propfind(xml).unwrap(),
+            PropfindBody::Prop(vec![
+                PropName::new(NS_CALDAV, "calendar-color"),
+                PropName::new(NS_ICAL, "calendar-color"),
             ])
         );
     }
