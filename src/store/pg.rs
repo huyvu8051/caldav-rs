@@ -43,11 +43,15 @@ impl Store {
         // Adding a file here is easy to forget -- 0002 was written, compiled
         // and committed to the directory while this line still named only
         // 0001, so the rename never ran and the first test to insert a
-        // principal failed with `column "password" does not exist`.
+        // principal failed with `column "password" does not exist`. 0003 is
+        // in the list below for the same reason; a migration this directory
+        // holds but this list omits does not exist.
         let sql = concat!(
             include_str!("../../migrations/0001_init.sql"),
             "\n",
             include_str!("../../migrations/0002_plaintext_password.sql"),
+            "\n",
+            include_str!("../../migrations/0003_retire_carried_over_hashes.sql"),
         );
         let mut tx = self.pool.begin().await?;
         // Both replicas run this at startup, and `CREATE TABLE IF NOT EXISTS`

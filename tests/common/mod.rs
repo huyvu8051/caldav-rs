@@ -74,6 +74,11 @@ pub struct TestDb {
     /// here for the same reason it is a separate port in production: nothing
     /// mounted on `router` above should be able to create accounts.
     pub admin: axum::Router,
+    /// The same store both routers were built on. Needed by tests that have
+    /// to replay `migrate()` -- every file in that directory runs on every
+    /// startup, so "is it idempotent" is a question about production, not a
+    /// nicety.
+    pub store: Store,
     schema: String,
     url: String,
 }
@@ -164,9 +169,10 @@ pub async fn app() -> TestDb {
     TestDb {
         router: caldav_rs::router(state.clone()),
         admin: caldav_rs::admin::router(caldav_rs::admin::AdminState {
-            app: state,
+            app: state.clone(),
             token: ADMIN_TOKEN.to_string(),
         }),
+        store: state.store,
         schema,
         url,
     }

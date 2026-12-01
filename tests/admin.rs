@@ -210,3 +210,78 @@ fn base64_encode(s: &str) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(s)
 }
+
+/// The migration that cleans up after 0002.
+///
+/// 0002 renamed `password_hash` to `password`; a principal created before
+/// that kept its argon2 digest under the new name, where a plaintext
+/// comparison can never match it -- and the portal, which displays the
+/// password, printed the digest as the string to type. 0003 replaces those.
+mod carried_over_hashes {
+    use super::common::app;
+
+    const DIGEST: &str = "$argon2id$v=19$m=19456,t=2,p=1$\
+                          pE93DSsTV6Xf2uKCNYzPvw$JQgQFQNbQd5TyvtSVmfkpPzIBV5ggXDmo0Ezm8s+TxM";
+
+    #[tokio::test]
+    async fn a_digest_left_by_0002_is_replaced() {
+        let db = app().await;
+        db.store.set_password("alice", DIGEST).await.unwrap();
+        db.store.migrate().await.unwrap();
+
+        let got = db.store.principal("alice").await.unwrap().unwrap().password;
+        assert!(!got.starts_with("$argon2"), "still a digest: {got}");
+        assert_eq!(got.len(), 32, "expected a uuid with the dashes out: {got}");
+        assert!(got.chars().all(|c| c.is_ascii_hexdigit()), "{got}");
+    }
+
+    #[tokio::test]
+    async fn replaying_it_does_not_rotate_again() {
+        // The one that matters in production: migrate() runs every file on
+        // every startup, so an UPDATE without the `$argon2%` guard would hand
+        // out a new password on each boot -- breaking the account it just
+        // fixed, on a schedule set by how often the pod restarts.
+        let db = app().await;
+        db.store.set_password("alice", DIGEST).await.unwrap();
+        db.store.migrate().await.unwrap();
+        let first = db.store.principal("alice").await.unwrap().unwrap().password;
+
+        for _ in 0..3 {
+            db.store.migrate().await.unwrap();
+        }
+        let after = db.store.principal("alice").await.unwrap().unwrap().password;
+        assert_eq!(first, after, "a replay rotated the password again");
+    }
+
+    #[tokio::test]
+    async fn a_password_that_merely_starts_with_a_dollar_is_left_alone() {
+        // Nothing stops someone choosing `$ecret`. Clobbering a working
+        // credential to tidy up a pattern is worse than the bug being fixed,
+        // which is why the guard names argon2 instead of matching PHC shape.
+        let db = app().await;
+        for pw in ["$ecret", "$2b$12$notargon", "$argon", "hunter2"] {
+            db.store.set_password("alice", pw).await.unwrap();
+            db.store.migrate().await.unwrap();
+            let got = db.store.principal("alice").await.unwrap().unwrap().password;
+            assert_eq!(got, pw, "0003 ate a password it should not have");
+        }
+    }
+
+    #[tokio::test]
+    async fn two_carried_over_principals_do_not_get_the_same_password() {
+        // gen_random_uuid() is evaluated per row; a scalar subquery or a
+        // constant would give every affected account one shared password.
+        let db = app().await;
+        db.store
+            .create_principal("bob", "Bob", DIGEST)
+            .await
+            .unwrap();
+        db.store.set_password("alice", DIGEST).await.unwrap();
+        db.store.migrate().await.unwrap();
+
+        let a = db.store.principal("alice").await.unwrap().unwrap().password;
+        let b = db.store.principal("bob").await.unwrap().unwrap().password;
+        assert_ne!(a, b, "both principals got the same new password");
+        assert!(!a.starts_with("$argon2") && !b.starts_with("$argon2"));
+    }
+}
