@@ -961,6 +961,32 @@ pub async fn delete(
     if !props::may_access(&resource, &user.username) {
         return Err(StatusCode::NOT_FOUND.into_response());
     }
+    // RFC 4918 9.6: DELETE on a collection removes the collection and every
+    // member of it. Without this arm MKCALENDAR could create a calendar that
+    // nothing could ever remove -- the portal's "unlink" had no way to clean
+    // up after itself, so disconnecting a Notion database left a collection
+    // behind that still appeared in every calendar client and synced with
+    // nothing.
+    if let Resource::Calendar { cal, .. } = &resource {
+        // "Depth" on a collection DELETE must be infinity if it is sent at
+        // all; 9.6.1 says a server MUST reject anything else rather than
+        // quietly delete less than asked.
+        if let Some(d) = req.headers().get("depth").and_then(|v| v.to_str().ok()) {
+            if !d.trim().eq_ignore_ascii_case("infinity") {
+                return Err(StatusCode::BAD_REQUEST.into_response());
+            }
+        }
+        return if state
+            .store
+            .delete_calendar(user.id, cal)
+            .await
+            .map_err(internal)?
+        {
+            Ok(StatusCode::NO_CONTENT.into_response())
+        } else {
+            Err(StatusCode::NOT_FOUND.into_response())
+        };
+    }
     let Resource::Object { cal, uri, .. } = resource else {
         return Err(StatusCode::METHOD_NOT_ALLOWED.into_response());
     };

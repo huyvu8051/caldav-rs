@@ -807,6 +807,26 @@ impl Store {
         Ok(Some(existed))
     }
 
+    /// Remove a calendar and everything in it.
+    ///
+    /// `calendar_object` and the sync-change table both cascade on this row,
+    /// so one DELETE is the whole job -- see 0001.
+    ///
+    /// Scoped by `principal_id` rather than taking an id the caller looked
+    /// up: a two-step "find it, then delete by id" is a window in which the
+    /// id can belong to somebody else by the time the second query runs, and
+    /// the thing being deleted here is a whole calendar.
+    pub async fn delete_calendar(&self, principal_id: i64, uri: &str) -> Result<bool> {
+        let _t = crate::metrics::DbTimer::new("delete_calendar");
+        let removed = sqlx::query("DELETE FROM calendar WHERE principal_id = $1 AND uri = $2")
+            .bind(principal_id)
+            .bind(uri)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+        Ok(removed > 0)
+    }
+
     pub async fn delete_object(&self, calendar_id: i64, uri: &str) -> Result<bool> {
         let _t = crate::metrics::DbTimer::new("delete_object");
         let mut tx = self.pool.begin().await?;

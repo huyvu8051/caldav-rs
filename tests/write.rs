@@ -484,3 +484,145 @@ async fn migrate_runs_twice_on_the_same_database() {
         .await
         .unwrap();
 }
+
+/// `DELETE` on a calendar collection (RFC 4918 9.6).
+///
+/// Absent until the portal needed to undo a link: MKCALENDAR could create a
+/// collection that nothing could remove, so disconnecting a Notion database
+/// left a calendar behind that every client still showed and nothing synced.
+mod deleting_a_collection {
+    use super::common::{app, request};
+    use axum::body::Body;
+    use axum::http::StatusCode;
+
+    #[tokio::test]
+    async fn it_takes_the_collection_and_its_objects() {
+        let db = app().await;
+        let (status, _) =
+            request(&db, "DELETE", "/calendars/alice/work/", &[], Body::empty()).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        // The seeded event went with it. Checking the collection is gone is
+        // not enough on its own: a DELETE that removed the row and orphaned
+        // its objects would pass that and leave the rows behind.
+        let (status, _) = request(
+            &db,
+            "GET",
+            "/calendars/alice/work/ev1.ics",
+            &[],
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, _) = request(
+            &db,
+            "PROPFIND",
+            "/calendars/alice/work/",
+            &[],
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn the_other_collections_are_untouched() {
+        let db = app().await;
+        request(&db, "DELETE", "/calendars/alice/work/", &[], Body::empty()).await;
+        let (status, _) = request(
+            &db,
+            "PROPFIND",
+            "/calendars/alice/personal/",
+            &[("depth", "0")],
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::MULTI_STATUS);
+    }
+
+    #[tokio::test]
+    async fn a_second_delete_is_404_not_204() {
+        // 204 twice would tell a caller its retry succeeded when the second
+        // call did nothing, which is how an unlink that half-failed gets
+        // recorded as complete.
+        let db = app().await;
+        request(&db, "DELETE", "/calendars/alice/work/", &[], Body::empty()).await;
+        let (status, _) =
+            request(&db, "DELETE", "/calendars/alice/work/", &[], Body::empty()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn depth_must_be_infinity_if_it_is_sent() {
+        // 9.6.1: a server must refuse rather than quietly delete less than
+        // was asked for.
+        let db = app().await;
+        let (status, _) = request(
+            &db,
+            "DELETE",
+            "/calendars/alice/work/",
+            &[("depth", "0")],
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, _) = request(
+            &db,
+            "DELETE",
+            "/calendars/alice/work/",
+            &[("depth", "Infinity")],
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "case-insensitive per 10.2");
+    }
+
+    #[tokio::test]
+    async fn somebody_elses_calendar_is_not_deletable() {
+        // 404 rather than 403, matching may_access everywhere else: whether
+        // another principal's calendar exists is not something to confirm.
+        let db = app().await;
+        let (status, _) = request(&db, "DELETE", "/calendars/bob/work/", &[], Body::empty()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_same_named_calendar_under_another_principal_survives() {
+        // The test above only reaches `may_access`; it passes with the
+        // store's `principal_id` clause deleted, because the request never
+        // gets that far. Calendar URIs are unique per principal, not
+        // globally -- every account the portal provisions gets collections
+        // named after Notion databases, and two accounts can duplicate the
+        // same template. This is the case where the second clause is the
+        // only thing standing between one person's unlink and another
+        // person's calendar.
+        let db = app().await;
+        let bob = db
+            .store
+            .create_principal("bob", "Bob", "hunter2")
+            .await
+            .unwrap();
+        db.store
+            .create_calendar(bob, "work", "Bob's work", None)
+            .await
+            .unwrap();
+
+        let (status, _) =
+            request(&db, "DELETE", "/calendars/alice/work/", &[], Body::empty()).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        assert!(
+            db.store.calendar(bob, "work").await.unwrap().is_some(),
+            "deleting alice's calendar took bob's too"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_calendar_home_itself_is_still_refused() {
+        let db = app().await;
+        let (status, _) = request(&db, "DELETE", "/calendars/alice/", &[], Body::empty()).await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    }
+}
