@@ -54,9 +54,15 @@ BEGIN
          WHERE password LIKE '$argon2%';
         GET DIAGNOSTICS retired = ROW_COUNT;
         IF retired > 0 THEN
-            -- Said out loud. The alternative is an account whose password
-            -- changed with nothing anywhere recording that it did.
-            RAISE NOTICE
+            -- WARNING, not NOTICE. sqlx logs Postgres notices under
+            -- `sqlx::postgres::notice` at INFO, and every deployment runs
+            -- `RUST_LOG=info,sqlx=warn` -- so the first run of this file
+            -- rotated passwords in production and said nothing, and the only
+            -- way to find out was to reload the portal and look. An account
+            -- whose password changed with nothing recording that it did is
+            -- the failure this line exists to prevent, and at NOTICE it did
+            -- not prevent it.
+            RAISE WARNING
                 'retired % carried-over argon2 digest(s); those principals have a new password, visible on the portal',
                 retired;
         END IF;
