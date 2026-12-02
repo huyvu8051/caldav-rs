@@ -626,3 +626,117 @@ mod deleting_a_collection {
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     }
 }
+
+/// `If-Match` when the client drops the quotes.
+///
+/// RFC 7232 says an ETag is a quoted-string and If-Match carries it
+/// verbatim. Clients get it wrong, and the failure is the worst shape there
+/// is: a 412 with no body, identical to a real lost-update conflict, from a
+/// request that was correct in every way that matters.
+mod etag_framing {
+    use super::common::{self, app, request};
+    use axum::body::Body;
+    use axum::http::StatusCode;
+    use tower::ServiceExt;
+
+    /// The ETag as the server sends it, quotes and all -- the thing a client
+    /// is supposed to echo back verbatim.
+    async fn etag_of(db: &common::TestDb, path: &str) -> String {
+        let res = db
+            .router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri(path)
+                    .header("authorization", common::AUTH)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        res.headers()
+            .get("etag")
+            .expect("GET must carry an ETag")
+            .to_str()
+            .unwrap()
+            .to_string()
+    }
+
+    const BODY: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:ev1\r\n\
+DTSTAMP:20260101T000000Z\r\nDTSTART:20261125T090000Z\r\nDTEND:20261125T100000Z\r\n\
+SUMMARY:Edited\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    #[tokio::test]
+    async fn an_unquoted_if_match_is_accepted() {
+        // webcaldav sends this. Before, every update it made came back 412.
+        let db = app().await;
+        let path = "/calendars/alice/work/ev1.ics";
+        let quoted = etag_of(&db, path).await;
+        let bare = quoted.trim_matches('"').to_string();
+        assert_ne!(quoted, bare, "the server stopped quoting its own etags");
+
+        let (status, _) = request(
+            &db,
+            "PUT",
+            path,
+            &[("if-match", &bare), ("content-type", "text/calendar")],
+            Body::from(BODY),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "unquoted If-Match refused");
+    }
+
+    #[tokio::test]
+    async fn a_quoted_if_match_still_works() {
+        let db = app().await;
+        let path = "/calendars/alice/work/ev1.ics";
+        let quoted = etag_of(&db, path).await;
+        let (status, _) = request(
+            &db,
+            "PUT",
+            path,
+            &[("if-match", &quoted), ("content-type", "text/calendar")],
+            Body::from(BODY),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn a_genuinely_wrong_tag_is_still_refused() {
+        // The guard still guards. Ignoring the framing must not become
+        // ignoring the value -- that would turn every lost update into a
+        // silent overwrite.
+        let db = app().await;
+        let path = "/calendars/alice/work/ev1.ics";
+        for tag in ["\"nope\"", "nope", "W/\"nope\""] {
+            let (status, _) = request(
+                &db,
+                "PUT",
+                path,
+                &[("if-match", tag), ("content-type", "text/calendar")],
+                Body::from(BODY),
+            )
+            .await;
+            assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{tag}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_weak_tag_matches_the_same_content() {
+        let db = app().await;
+        let path = "/calendars/alice/work/ev1.ics";
+        let quoted = etag_of(&db, path).await;
+        let weak = format!("W/{quoted}");
+        let (status, _) = request(
+            &db,
+            "PUT",
+            path,
+            &[("if-match", &weak), ("content-type", "text/calendar")],
+            Body::from(BODY),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+}

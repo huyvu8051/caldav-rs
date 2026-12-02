@@ -373,7 +373,11 @@ impl Store {
                     tx.rollback().await?;
                     return Ok(None);
                 }
-                Some(have) if want != "*" && !want.split(',').any(|t| t.trim() == have) => {
+                // Through `etag::if_match_accepts`, which ignores the
+                // quoting clients get wrong without ignoring the value. The
+                // same rule runs in `check_preconditions`; a second copy
+                // here would be two rules that drift.
+                Some(have) if !crate::etag::if_match_accepts(want, have) => {
                     tracing::debug!(%want, %have, "If-Match does not match the current ETag");
                     // Counted here and not in the handler, because here is
                     // the only place the two ETags are both in scope: the one

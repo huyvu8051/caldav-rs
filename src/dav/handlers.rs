@@ -1323,7 +1323,7 @@ fn check_preconditions(headers: &HeaderMap, current: Option<&str>) -> Result<(),
                 tracing::debug!(%want, "If-Match on a resource that does not exist");
                 return Err(StatusCode::PRECONDITION_FAILED.into_response());
             }
-            Some(have) if want != "*" && !want.split(',').any(|t| t.trim() == have) => {
+            Some(have) if !crate::etag::if_match_accepts(want, have) => {
                 tracing::debug!(%want, %have, "If-Match does not match the current ETag");
                 return Err(StatusCode::PRECONDITION_FAILED.into_response());
             }

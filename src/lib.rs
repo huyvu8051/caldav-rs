@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod auth;
 pub mod dav;
+pub mod etag;
 pub mod freebusy;
 pub mod ical;
 pub mod metrics;
