@@ -94,6 +94,24 @@ pub fn router(state: AppState) -> Router {
     router
 }
 
+/// Origins allowed to read this server's resource timing in detail.
+///
+/// Without this header a browser hands a cross-origin page only the total
+/// duration and zeroes everything else -- dns, tcp, tls, the wait for the
+/// first byte, and every size. That is a privacy default, not a bug, and it
+/// is why webcaldav's replay viewer shows one flat bar per request instead
+/// of a waterfall.
+///
+/// Named origins rather than `*`: the point is to let our own frontend
+/// measure us, and `*` would let any page that can reach this host time it.
+/// A CalDAV server authenticates with Basic rather than cookies, so a
+/// cross-site timing probe has little to learn here -- but "little" is not
+/// a reason to hand it out.
+///
+/// If a new frontend needs the breakdown, add it here; the symptom of
+/// forgetting is a waterfall that is silently all zeroes.
+const TIMING_ALLOW_ORIGIN: &str = "https://webcaldav.opendiy.vn";
+
 async fn stamp_dav_headers(req: Request<Body>, next: axum::middleware::Next) -> Response {
     let mut res = next.run(req).await;
     let h = res.headers_mut();
@@ -101,7 +119,24 @@ async fn stamp_dav_headers(req: Request<Body>, next: axum::middleware::Next) -> 
         .or_insert_with(|| dav::handlers::DAV_HEADER.parse().unwrap());
     h.entry(axum::http::header::ALLOW)
         .or_insert_with(|| dav::handlers::ALLOW.parse().unwrap());
+    h.entry("timing-allow-origin")
+        .or_insert_with(|| TIMING_ALLOW_ORIGIN.parse().unwrap());
     res
+}
+
+#[cfg(test)]
+mod timing_header {
+    /// The header is a one-line stamp whose absence is invisible: the viewer
+    /// just shows a flat bar and nobody wonders why. Pin the origin list so
+    /// removing it is a decision rather than a deletion.
+    #[test]
+    fn the_frontend_is_allowed_to_read_our_timing() {
+        assert_eq!(super::TIMING_ALLOW_ORIGIN, "https://webcaldav.opendiy.vn");
+        assert!(
+            !super::TIMING_ALLOW_ORIGIN.contains('*'),
+            "a wildcard would let any page on the internet time this server"
+        );
+    }
 }
 
 /// The verb, as one of a fixed set.
